@@ -1906,7 +1906,7 @@ pub async fn render_health(state: &AppState) -> String {
     for provider in state.config().providers.iter().filter(|p| p.enabled) {
         if !state.health_states.contains_key(&provider.id) {
             rows.push_str(&format!(
-                "<tr><td>{}</td><td>Awaiting probe</td><td>—</td></tr>",
+                "<tr><td>{}</td><td>Awaiting probe</td><td>N/A</td></tr>",
                 escape_html(&provider.id)
             ));
         }
@@ -2589,7 +2589,7 @@ pub async fn render_audit(state: &AppState) -> String {
     let data = crate::db::models::get_audit_entries(state).await;
     let mut rows = String::new();
     for entry in data["entries"].as_array().into_iter().flatten() {
-        let field = |key: &str| escape_html(entry[key].as_str().unwrap_or("—"));
+        let field = |key: &str| escape_html(entry[key].as_str().unwrap_or("N/A"));
         rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             field("created_at"),

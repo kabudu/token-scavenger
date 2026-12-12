@@ -9,7 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Added opt-in extraction learning from live JSON chat traffic, offline compilation, dashboard monitoring and single administrator approval, model fallback and decision traces.
+### Changed
+
+### Fixed
+
+## [0.9.0] - 2026-12-12
+
+TokenScavenger can now handle repeated, fixed-layout extraction requests locally, saving model calls while keeping the usual provider route for unfamiliar inputs.
+
+### Added
+
+- Opt in from **Extraction** to learn from live JSON chat requests and approve a verified recipe for one project and model group.
+- Compile recipes offline and check them against separate examples before deployment.
+- Inspect extraction decisions in request traces.
+
+### Getting started
+
+Learning is off by default. Choose a dedicated group that returns flat JSON objects with string values. Use non-sensitive prompts and boilerplate because approved templates enter configuration and snapshots. See the [extraction guide](https://github.com/kabudu/token-scavenger/blob/v0.9.0/documentation/extraction-compiler.md).
 
 ### Changed
 

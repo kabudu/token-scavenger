@@ -411,20 +411,20 @@ need an older install that can update itself to the latest release.
 
 Open `http://localhost:8000/ui` for the operator dashboard. Navigation collapses on desktop and opens as a drawer on mobile.
 
-- Dashboard — provider health, token usage, spend and latency
-- Providers — enable/disable, inspect health and breaker state
-- Models — compare discovered and curated models with intelligence metadata
-- Routing — view fallback order and smart/custom model group configuration
-- Usage — token counts and estimated costs
-- Projects — project keys, policy restrictions, budget caps, usage attribution,
+- Dashboard - provider health, token usage, spend and latency
+- Providers - enable/disable, inspect health and breaker state
+- Models - compare discovered and curated models with intelligence metadata
+- Routing - view fallback order and smart/custom model group configuration
+- Usage - token counts and estimated costs
+- Projects - project keys, policy restrictions, budget caps, usage attribution,
   CSV exports, and scoped diagnostics
-- Observability — request traces, incident feed, and diagnostic bundle export
-- Health — per-provider health states
-- Logs — filter or pause the live event stream
-- Config — view and edit current effective configuration
-- Audit — search the latest 100 configuration changes
-- Chat Tester — compare streaming and standard responses
-- Extraction — learn from live traffic, review templates and approve recipes
+- Observability - request traces, incident feed, and diagnostic bundle export
+- Health - per-provider health states
+- Logs - filter or pause the live event stream
+- Config - view and edit current effective configuration
+- Audit - search the latest 100 configuration changes
+- Chat Tester - compare streaming and standard responses
+- Extraction - learn from live traffic, review templates and approve recipes
 
 ![Management Console](resources/ConsoleScreenshot.png)
 
