@@ -300,6 +300,13 @@ attempts toward providers and models with stronger tool-call behavior. This
 helps agent clients such as Hermes get real `tool_calls` instead of prose like
 "I'll inspect that" without requiring a separate model group.
 
+## Local extraction
+
+Open **Extraction** in the admin dashboard to select a project and model group for a 30-minute learning session.
+Token Scavenger learns from existing JSON chat responses and checks its draft against
+later replies. Review and approve once to serve matching requests locally. No labelled
+files or extra model calls are needed. See [live learning and offline examples](documentation/extraction-compiler.md).
+
 ## Policy-Based Routing
 
 Routing can be scored by `min_cost`, `min_latency`, `balanced`,
@@ -383,6 +390,10 @@ For team deployments, TokenScavenger can trust identity headers from an
 OIDC-capable reverse proxy such as oauth2-proxy, Dex, Authelia, Keycloak, Zitadel,
 or a cloud identity proxy. Groups map to read-only, operator, config editor,
 credential manager, and admin roles for the operator UI and admin API.
+With role-based access, only admins can change provider endpoints, the master key, identity and security settings,
+manage extraction recipes or restore configuration snapshots. Extraction
+approval always requires authenticated admin access. Changing the master
+key invalidates active browser sessions.
 
 Self-update is enabled by default in current releases. The admin UI checks
 GitHub releases in the background and shows an update CTA when a newer compatible
@@ -398,20 +409,22 @@ need an older install that can update itself to the latest release.
 
 ## Operator UI
 
-Open `http://localhost:8000/ui` in your browser for the operator dashboard with views for:
+Open `http://localhost:8000/ui` for the operator dashboard. Navigation collapses on desktop and opens as a drawer on mobile.
 
-- Dashboard — system status, uptime, provider count
-- Providers — enable/disable, inspect health and breaker state
-- Models — compare discovered and curated models with intelligence metadata
-- Routing — view fallback order and smart/custom model group configuration
-- Usage — token counts and estimated costs
-- Projects — project keys, policy restrictions, budget caps, usage attribution,
+- Dashboard - provider health, token usage, spend and latency
+- Providers - enable/disable, inspect health and breaker state
+- Models - compare discovered and curated models with intelligence metadata
+- Routing - view fallback order and smart/custom model group configuration
+- Usage - token counts and estimated costs
+- Projects - project keys, policy restrictions, budget caps, usage attribution,
   CSV exports, and scoped diagnostics
-- Observability — request traces, incident feed, and diagnostic bundle export
-- Health — per-provider health states
-- Logs — real-time log stream via SSE
-- Config — view and edit current effective configuration
-- Audit — configuration change history
+- Observability - request traces, incident feed, and diagnostic bundle export
+- Health - per-provider health states
+- Logs - filter or pause the live event stream
+- Config - view and edit current effective configuration
+- Audit - search the latest 100 configuration changes
+- Chat Tester - compare streaming and standard responses
+- Extraction - learn from live traffic, review templates and approve recipes
 
 ![Management Console](resources/ConsoleScreenshot.png)
 

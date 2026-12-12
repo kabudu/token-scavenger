@@ -1,0 +1,26 @@
+[
+  {
+    "input": "Warehouse Alert v1\nItem: Café beans\nUnits: 4287\nDue: 2025-01-18",
+    "expected": {"item": "Café beans", "units": "4287", "due": "2025-01-18"}
+  },
+  {
+    "input": "Warehouse Alert v1\r\nItem: Pencils\r\nUnits: 921\r\nDue: 2026-02-15\r\n",
+    "expected": {"item": "Pencils", "units": "921", "due": "2026-02-15"}
+  },
+  {
+    "input": "Warehouse Alert v2\nItem: Towels\nUnits: 575\nDue: 2025-01-18",
+    "expected": null
+  },
+  {
+    "input": "Warehouse Alert v1\nItem: Bolts\nUnits: 1146\nDue: 2025-01-18\nUnits: 1110",
+    "expected": null
+  },
+  {
+    "input": "Warehouse Alert v1\nItem: Soap\nUnits: 893\nDue: 03/04/2025",
+    "expected": null
+  },
+  {
+    "input": "Warehouse Alert v1\nItem: Brushes\nDue: 2025-01-18",
+    "expected": null
+  }
+]

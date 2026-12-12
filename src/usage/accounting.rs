@@ -436,6 +436,108 @@ pub async fn record_internal_usage(
     Ok(())
 }
 
+pub(crate) enum CompiledAdmission {
+    Admitted,
+    Forbidden,
+    GroupUnavailable,
+    RateLimited,
+}
+
+/// Persist local success and its trace together without a provider usage row.
+pub(crate) async fn record_compiled_extraction(
+    state: &AppState,
+    context: &crate::router::context::RoutingContext,
+    group: &str,
+    revision: &str,
+    latency_ms: i64,
+) -> Result<CompiledAdmission, sqlx::Error> {
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let admitted = sqlx::query(
+        "INSERT INTO request_log (
+            request_id, endpoint_kind, requested_model, resolved_model_group, status,
+            http_status, latency_ms, project_id, api_key_prefix, selection_source, profile_revision
+         )
+        SELECT ?, 'chat', ?, ?, 'success', 200, ?, p.project_id, k.key_prefix, 'compiled_extraction', ?
+        FROM projects p JOIN project_api_keys k ON k.project_id = p.project_id
+        WHERE p.project_id = ? AND k.key_prefix = ? AND p.enabled
+          AND k.revoked_at IS NULL
+          AND (k.expires_at IS NULL OR datetime(k.expires_at) > datetime('now')
+               OR datetime(k.rotation_grace_until) > datetime('now'))
+          AND (json_array_length(p.allowed_model_groups_json) = 0 OR EXISTS (
+            SELECT 1 FROM json_each(p.allowed_model_groups_json) AS allowed WHERE allowed.value = ?
+          ))
+          AND EXISTS (SELECT 1 FROM model_groups WHERE name = ? AND enabled = 1)
+          AND (p.max_requests_per_day IS NULL OR (
+            SELECT COUNT(*) FROM request_log r WHERE r.project_id = p.project_id
+                AND r.received_at >= date('now')
+          ) < p.max_requests_per_day)
+          AND (p.sliding_window_seconds IS NULL OR p.max_requests_per_window IS NULL OR (
+            SELECT COUNT(*) FROM request_log r WHERE r.project_id = p.project_id
+                AND r.received_at >= datetime('now', printf('-%d seconds', MAX(p.sliding_window_seconds, 1)))
+          ) < p.max_requests_per_window)
+          AND (k.max_requests_per_day IS NULL OR (
+            SELECT COUNT(*) FROM request_log r WHERE r.project_id = p.project_id
+                AND r.api_key_prefix = k.key_prefix AND r.received_at >= date('now')
+          ) < k.max_requests_per_day)",
+    )
+    .bind(&context.public_request_id)
+    .bind(group)
+    .bind(group)
+    .bind(latency_ms)
+    .bind(revision)
+    .bind(&context.project.project_id)
+    .bind(&context.project.api_key_prefix)
+    .bind(group)
+    .bind(group)
+    .execute(&mut *transaction)
+    .await?;
+    if admitted.rows_affected() == 0 {
+        let authorized: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM projects p JOIN project_api_keys k ON k.project_id = p.project_id
+                WHERE p.project_id = ? AND k.key_prefix = ? AND p.enabled AND k.revoked_at IS NULL
+                  AND (k.expires_at IS NULL OR datetime(k.expires_at) > datetime('now')
+                       OR datetime(k.rotation_grace_until) > datetime('now'))
+                  AND (json_array_length(p.allowed_model_groups_json) = 0 OR EXISTS (
+                    SELECT 1 FROM json_each(p.allowed_model_groups_json) WHERE value = ?
+                  ))
+            )",
+        )
+        .bind(&context.project.project_id)
+        .bind(&context.project.api_key_prefix)
+        .bind(group)
+        .fetch_one(&mut *transaction)
+        .await?;
+        if !authorized {
+            transaction.rollback().await?;
+            return Ok(CompiledAdmission::Forbidden);
+        }
+        let enabled: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM model_groups WHERE name = ? AND enabled = 1)",
+        )
+        .bind(group)
+        .fetch_one(&mut *transaction)
+        .await?;
+        transaction.rollback().await?;
+        return Ok(if enabled {
+            CompiledAdmission::RateLimited
+        } else {
+            CompiledAdmission::GroupUnavailable
+        });
+    }
+    sqlx::query(
+        "INSERT INTO request_trace_events (request_id, event_type, outcome, latency_ms, details_json)
+        VALUES (?, 'extraction_decision', 'hit', ?, ?)",
+    )
+    .bind(&context.public_request_id)
+    .bind(latency_ms)
+    .bind(serde_json::json!({ "revision": revision }).to_string())
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(CompiledAdmission::Admitted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

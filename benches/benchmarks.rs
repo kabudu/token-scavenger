@@ -495,6 +495,26 @@ fn bench_phase_rules(c: &mut Criterion) {
     });
 }
 
+fn bench_extraction(c: &mut Criterion) {
+    use tokenscavenger::router::extraction::{CompiledRecipe, MAX_INPUT_BYTES};
+
+    let recipe = CompiledRecipe::compile(include_bytes!("../examples/inventory/recipe-v1.json"))
+        .expect("checked-in example recipe must compile");
+    let known = include_str!("../examples/inventory/alert.txt");
+    let changed = known.replace("Alert v1", "Alert v2");
+    let largest = format!("{known}{}", "x".repeat(MAX_INPUT_BYTES - known.len()));
+    assert!(recipe.evaluate(known).is_ok());
+    assert!(recipe.evaluate(&changed).is_err());
+    assert!(recipe.evaluate(&largest).is_err());
+    for (name, input) in [
+        ("extraction_hit", known),
+        ("extraction_layout_miss", changed.as_str()),
+        ("extraction_max_size_miss", largest.as_str()),
+    ] {
+        c.bench_function(name, |b| b.iter(|| recipe.evaluate(black_box(input))));
+    }
+}
+
 criterion_group!(
     benches,
     route_plan::bench,
@@ -507,6 +527,7 @@ criterion_group!(
     sqlite_write::bench,
     health::bench,
     bench_phase_rules,
+    bench_extraction,
 );
 
 criterion_main!(benches);

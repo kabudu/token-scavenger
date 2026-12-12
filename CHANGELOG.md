@@ -13,6 +13,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [0.9.0] - 2026-12-12
+
+TokenScavenger can now handle repeated, fixed-layout extraction requests locally, saving model calls while keeping the usual provider route for unfamiliar inputs.
+
+### Added
+
+- Opt in from **Extraction** to learn from live JSON chat requests and approve a verified recipe for one project and model group.
+- Compile recipes offline and check them against separate examples before deployment.
+- Inspect extraction decisions in request traces.
+
+### Getting started
+
+Learning is off by default. Choose a dedicated group that returns flat JSON objects with string values. Use non-sensitive prompts and boilerplate because approved templates enter configuration and snapshots. See the [extraction guide](https://github.com/kabudu/token-scavenger/blob/v0.9.0/documentation/extraction-compiler.md).
+
+### Changed
+
+- Redesigned the operator UI with responsive tables, local charts, searchable audit history and filterable live logs.
+
+### Fixed
+
+- Restricted recipe configuration and rollback permissions, masked the master key in configuration responses and rejected empty master credentials in external identity mode.
+- Escaped provider, pricing and group values in the admin UI. Runtime overrides now use atomic replacement with private file permissions on Unix.
+
 ## [0.8.0] - 2026-10-10
 
 ### Added

@@ -9,9 +9,45 @@ pub struct ConfigValidation {
     pub warnings: Vec<String>,
 }
 
+pub(crate) fn valid_extraction_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
 /// Validate the configuration, returning errors and warnings.
 pub fn validate_config(cfg: &Config) -> ConfigValidation {
     let mut v = ConfigValidation::default();
+
+    let extraction = &cfg.routing.extraction;
+    if extraction.routes.len() > 16 || (extraction.enabled && extraction.routes.is_empty()) {
+        v.errors
+            .push("routing.extraction requires 1 to 16 routes when enabled".into());
+    }
+    if extraction.enabled && cfg.server.master_api_key.trim().is_empty() {
+        v.warnings
+            .push("routing.extraction requires authentication to use project keys".into());
+    }
+    for (group, route) in &extraction.routes {
+        if !valid_extraction_id(group) || cfg.routing.agent.profiles.contains_key(group) {
+            v.errors.push("routing.extraction requires ordinary model-group names distinct from agent profiles".into());
+        }
+        if route.project_ids.is_empty()
+            || route.project_ids.len() > 32
+            || route.project_ids.iter().any(|id| !valid_extraction_id(id))
+            || route
+                .project_ids
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != route.project_ids.len()
+        {
+            v.errors
+                .push("each extraction route requires 1 to 32 distinct project IDs".into());
+        }
+    }
 
     // Validate server
     if cfg.server.bind.is_empty() {

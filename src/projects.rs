@@ -562,6 +562,62 @@ pub async fn project_policy_skip_reasons(
         }
     }
 
+    reasons.extend(project_volume_skip_reasons(state, policy, token_estimate).await?);
+    if let Some(prefix) = api_key_prefix {
+        let estimated_for_key = if provider_is_free_only(state, &attempt.provider_id) {
+            Some(0.0)
+        } else {
+            estimate_project_attempt_cost(
+                state,
+                &attempt.provider_id,
+                &attempt.model_id,
+                token_estimate,
+            )
+            .await?
+        };
+        reasons.extend(
+            key_budget_skip_reasons(state, prefix, estimated_for_key, token_estimate).await?,
+        );
+    }
+
+    Ok(reasons)
+}
+
+/// Provider-independent admission for a request that consumes zero model tokens.
+pub(crate) async fn compiled_policy_skip_reasons(
+    state: &AppState,
+    context: &ClientProjectContext,
+    requested_model: &str,
+) -> Result<Vec<String>, ApiError> {
+    let Some(policy) = load_project_policy(&state.db, &context.project_id).await? else {
+        return Ok(vec!["project_policy_denied".into()]);
+    };
+    if !policy.enabled
+        || (!policy.allowed_model_groups.is_empty()
+            && !policy
+                .allowed_model_groups
+                .iter()
+                .any(|name| name == requested_model))
+    {
+        return Ok(vec!["project_policy_denied".into()]);
+    }
+    let estimate = TokenEstimate {
+        input_tokens: 0,
+        output_tokens: 0,
+    };
+    let mut reasons = project_volume_skip_reasons(state, &policy, estimate).await?;
+    reasons.extend(
+        key_budget_skip_reasons(state, &context.api_key_prefix, Some(0.0), estimate).await?,
+    );
+    Ok(reasons)
+}
+
+async fn project_volume_skip_reasons(
+    state: &AppState,
+    policy: &ProjectPolicy,
+    token_estimate: TokenEstimate,
+) -> Result<Vec<String>, ApiError> {
+    let mut reasons = Vec::new();
     if let Some(limit) = policy.max_requests_per_day {
         let used = project_requests_since(state, &policy.project_id, "date('now')").await?;
         if used + 1 > limit {
@@ -618,23 +674,6 @@ pub async fn project_policy_skip_reasons(
             }
         }
     }
-    if let Some(prefix) = api_key_prefix {
-        let estimated_for_key = if provider_is_free_only(state, &attempt.provider_id) {
-            Some(0.0)
-        } else {
-            estimate_project_attempt_cost(
-                state,
-                &attempt.provider_id,
-                &attempt.model_id,
-                token_estimate,
-            )
-            .await?
-        };
-        reasons.extend(
-            key_budget_skip_reasons(state, prefix, estimated_for_key, token_estimate).await?,
-        );
-    }
-
     Ok(reasons)
 }
 

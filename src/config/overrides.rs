@@ -31,7 +31,28 @@ pub fn save_runtime_overrides(
     let toml_str = toml::to_string_pretty(&stored)?;
 
     let header = "# TokenScavenger Runtime Overrides\n".to_string();
-    std::fs::write(&path, header + &toml_str)?;
+    // A crash or failed write must leave the last approved configuration intact.
+    use std::io::Write;
+    let temp = path.with_file_name(format!(".tokenscavenger-{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(header.as_bytes())?;
+        file.write_all(toml_str.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, &path)
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(temp);
+        return Err(error.into());
+    }
     info!("Runtime config saved to {}", path.display());
     Ok(())
 }

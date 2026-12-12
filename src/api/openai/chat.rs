@@ -5,7 +5,8 @@ use std::collections::HashMap;
 #[derive(Debug, Deserialize)]
 pub struct ChatRequest {
     pub model: String,
-    pub messages: Vec<ChatMessage>,
+    #[serde(deserialize_with = "deserialize_request_messages")]
+    pub messages: RequestMessages,
     pub temperature: Option<f64>,
     pub top_p: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_positive_max_tokens")]
@@ -15,11 +16,60 @@ pub struct ChatRequest {
     pub presence_penalty: Option<f64>,
     pub frequency_penalty: Option<f64>,
     pub user: Option<String>,
-    pub response_format: Option<ResponseFormat>,
+    #[serde(default, deserialize_with = "deserialize_request_response_format")]
+    pub response_format: Option<RequestResponseFormat>,
     pub tools: Option<Vec<ToolDefinition>>,
     pub tool_choice: Option<serde_json::Value>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// Retains detection of extensions that the existing normalized API ignores.
+#[derive(Debug)]
+pub struct RequestMessages {
+    pub(crate) values: Vec<ChatMessage>,
+    pub(crate) has_extensions: bool,
+}
+
+fn deserialize_request_messages<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<RequestMessages, D::Error> {
+    #[derive(Deserialize)]
+    struct WireMessage {
+        #[serde(flatten)]
+        message: ChatMessage,
+        #[serde(flatten)]
+        extra: HashMap<String, serde::de::IgnoredAny>,
+    }
+    let wire = Vec::<WireMessage>::deserialize(deserializer)?;
+    Ok(RequestMessages {
+        has_extensions: wire.iter().any(|entry| !entry.extra.is_empty()),
+        values: wire.into_iter().map(|entry| entry.message).collect(),
+    })
+}
+
+#[derive(Debug)]
+pub struct RequestResponseFormat {
+    pub(crate) value: ResponseFormat,
+    pub(crate) has_extensions: bool,
+}
+
+fn deserialize_request_response_format<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<RequestResponseFormat>, D::Error> {
+    #[derive(Deserialize)]
+    struct WireFormat {
+        #[serde(flatten)]
+        format: ResponseFormat,
+        #[serde(flatten)]
+        extra: HashMap<String, serde::de::IgnoredAny>,
+    }
+    Ok(
+        Option::<WireFormat>::deserialize(deserializer)?.map(|entry| RequestResponseFormat {
+            has_extensions: !entry.extra.is_empty(),
+            value: entry.format,
+        }),
+    )
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -147,7 +197,7 @@ impl NormalizedChatRequest {
 
         Self {
             model: req.model,
-            messages: req.messages,
+            messages: req.messages.values,
             temperature: req.temperature,
             top_p: req.top_p,
             max_tokens: req.max_tokens,
@@ -156,7 +206,7 @@ impl NormalizedChatRequest {
             presence_penalty: req.presence_penalty,
             frequency_penalty: req.frequency_penalty,
             user: req.user,
-            response_format: req.response_format,
+            response_format: req.response_format.map(|format| format.value),
             tools: req.tools,
             tool_choice: req.tool_choice,
         }

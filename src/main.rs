@@ -56,6 +56,11 @@ enum Command {
         #[command(subcommand)]
         action: tokenscavenger::cli::ServiceAction,
     },
+    /// Author and evaluate deterministic extraction recipes.
+    Extraction {
+        #[command(subcommand)]
+        action: tokenscavenger::cli::extraction_cmd::ExtractionAction,
+    },
     /// Inspect the Apple Silicon MLX runtime/server (read-only).
     Mlx {
         #[command(subcommand)]
@@ -68,28 +73,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     // Handle subcommands first — they don't start the server.
-    match &cli.command {
+    match cli.command {
         Some(Command::Config { config }) => {
             let cfg_path = resolve_config_path(config.as_ref());
             config_cmd::run_config_editor(&cfg_path)?;
             return Ok(());
         }
         Some(Command::Setup { output }) => {
-            let target = output
-                .clone()
-                .unwrap_or_else(tokenscavenger::cli::default_config_path);
+            let target = output.unwrap_or_else(tokenscavenger::cli::default_config_path);
             setup::run_setup_wizard(&target)?;
             return Ok(());
         }
         Some(Command::Service { action }) => {
-            tokenscavenger::cli::service::handle_service_command(*action)?;
+            tokenscavenger::cli::service::handle_service_command(action)?;
+            return Ok(());
+        }
+        Some(Command::Extraction { action }) => {
+            tokenscavenger::cli::extraction_cmd::run(action).await?;
             return Ok(());
         }
         Some(Command::Mlx { action }) => {
             use tokenscavenger::cli::mlx_cmd::MlxAction;
             match action {
                 MlxAction::Status { base_url, json } => {
-                    tokenscavenger::cli::mlx_cmd::run_mlx_status(base_url.clone(), *json).await?;
+                    tokenscavenger::cli::mlx_cmd::run_mlx_status(base_url, json).await?;
                 }
             }
             return Ok(());

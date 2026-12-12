@@ -121,6 +121,7 @@ impl IntoResponse for ApiError {
                     409 => "conflict_error",
                     429 => "rate_limit_error",
                     503 => "provider_error",
+                    504 => "timeout_error",
                     _ => "invalid_request_error",
                 };
                 (

@@ -280,6 +280,8 @@ pub struct RoutingConfig {
     /// Disabled by default; literal models keep their current route.
     #[serde(default)]
     pub agent: AgentRoutingConfig,
+    #[serde(default)]
+    pub extraction: ExtractionConfig,
 }
 
 impl Default for RoutingConfig {
@@ -295,8 +297,26 @@ impl Default for RoutingConfig {
             stream_first_content_timeout_ms: default_stream_first_content_timeout_ms(),
             recover_empty_stream_with_non_streaming: false,
             agent: AgentRoutingConfig::default(),
+            extraction: ExtractionConfig::default(),
         }
     }
+}
+
+/// Explicit project and ordinary model-group bindings for local extraction.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractionConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub routes: HashMap<String, ExtractionRouteConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractionRouteConfig {
+    pub project_ids: Vec<String>,
+    pub recipe: crate::router::extraction::ReviewedRecipe,
 }
 
 /// Opt-in subtask routing. `enabled = false` preserves existing route semantics.

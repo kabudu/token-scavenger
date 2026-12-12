@@ -11,9 +11,9 @@ pub async fn render_login(_state: &AppState) -> String {
 <link rel="icon" type="image/png" href="/favicon.ico" />
 <style>{}</style>
 </head>
-<body class="admin-shell">
+<body class="admin-shell" data-view="login">
 <main class="min-h-screen w-full flex items-center justify-center p-6">
-    <div class="glass-card w-full max-w-md p-8">
+    <div class="glass-card w-full max-w-md p-8 login-panel">
         <div class="flex items-center gap-3 mb-6">
             <img src="/ui/logo.png" alt="TokenScavenger Logo" class="w-10 h-10" />
             <div>
@@ -52,7 +52,7 @@ document.getElementById('login-form').addEventListener('submit', async (event) =
 </script>
 </body>
 </html>"##,
-        include_str!("styles.css")
+        concat!(include_str!("styles.css"), include_str!("admin.css"))
     )
 }
 
@@ -80,31 +80,39 @@ pub fn render_shell(
             inactive_class
         };
         format!(
-            r#"<a href="{}" class="{}"><i class="{} w-5"></i> {}</a>"#,
-            url, class, icon, label
+            r#"<a href="{}" class="{}" {}><i aria-hidden="true" class="{} w-5"></i> {}</a>"#,
+            url,
+            class,
+            if id == active_nav {
+                "aria-current=\"page\""
+            } else {
+                ""
+            },
+            icon,
+            label
         )
     };
 
     let nav = format!(
-        r#"<nav class="flex-1 px-3 space-y-1">
+        r#"<nav class="flex-1 px-3">
         {}
-        {}
-        {}
-        {}
-        {}
-        {}
-        {}
-        <div class="pt-4 pb-2 px-4 text-[10px] font-bold text-slate-600 uppercase tracking-widest">System</div>
-        {}
-        {}
-        {}
-        {}
-        {}
+        <div class="nav-label">Workspace</div>
+        {}{}{}{}{}{}{}
+        <div class="nav-label">Monitor</div>
+        {}{}{}
+        <div class="nav-label">Administration</div>
+        {}{}
         </nav>"#,
         nav_item("dashboard", "/ui", "fas fa-th-large", "Dashboard"),
         nav_item("providers", "/ui/providers", "fas fa-server", "Providers"),
         nav_item("models", "/ui/models", "fas fa-brain", "Models"),
         nav_item("routing", "/ui/routing", "fas fa-route", "Routing"),
+        nav_item(
+            "extraction",
+            "/ui/extraction",
+            "fas fa-file-code",
+            "Extraction"
+        ),
         nav_item("usage", "/ui/usage", "fas fa-chart-line", "Usage"),
         nav_item("projects", "/ui/projects", "fas fa-key", "Projects"),
         nav_item("chat", "/ui/chat", "fas fa-comment-dots", "Chat Tester"),
@@ -128,19 +136,17 @@ pub fn render_shell(
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>{} // TokenScavenger</title>
 <link rel="icon" type="image/png" href="/favicon.ico" />
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
 <style>
 {}
 </style>
 </head>"##,
         title,
-        include_str!("styles.css")
+        concat!(include_str!("styles.css"), include_str!("admin.css"))
     );
 
     format!(
         r##"{}
-<body class="admin-shell">
+<body class="admin-shell" data-view="{}">
 <div id="sidebar-overlay" class="sidebar-overlay" onclick="closeSidebar()" aria-hidden="true"></div>
 <aside id="admin-sidebar" class="admin-sidebar w-64 border-r border-white/5 flex flex-col shrink-0 bg-[#020617]" aria-label="Admin navigation">
     <div class="p-6 flex items-center justify-between gap-3">
@@ -149,14 +155,14 @@ pub fn render_shell(
         <span class="text-lg font-bold tracking-tight truncate">Token<span class="text-[#D35400]">Scavenger</span></span>
     </div>
     <button class="sidebar-close-btn" type="button" onclick="closeSidebar()" aria-label="Close navigation">
-        <i class="fas fa-times" aria-hidden="true"></i>
+        <span aria-hidden="true">×</span>
     </button>
     </div>
     {}
     <div class="p-4 border-t border-white/5 bg-black/20">
     <div class="flex items-center justify-between mb-2">
         <span class="text-[10px] font-bold text-slate-500 uppercase">Version</span>
-        <span class="text-[10px] font-mono text-emerald-500">v{}-STABLE</span>
+        <span class="text-[10px] font-mono text-emerald-500">v{}</span>
     </div>
     <div class="flex items-center justify-between">
         <span class="text-[10px] font-bold text-slate-500 uppercase">Uptime</span>
@@ -168,7 +174,7 @@ pub fn render_shell(
     <header class="mobile-topbar">
     <div class="flex items-center gap-3 min-w-0">
         <button id="sidebar-toggle" class="sidebar-toggle-btn" type="button" onclick="openSidebar()" aria-label="Open navigation" aria-controls="admin-sidebar" aria-expanded="false">
-            <i class="fas fa-bars" aria-hidden="true"></i>
+            <span aria-hidden="true">☰</span>
         </button>
         <img src="/ui/logo.png" alt="TokenScavenger Logo" class="w-7 h-7" />
         <span class="mobile-brand text-base font-bold tracking-tight truncate">Token<span class="text-[#D35400]">Scavenger</span></span>
@@ -177,6 +183,7 @@ pub fn render_shell(
     </header>
     <header class="admin-page-header sticky top-0 z-10 bg-[#020617]/80 backdrop-blur-md border-b border-white/5 px-8 py-4 flex items-center justify-between">
     <div class="min-w-0">
+        <button type="button" class="desktop-nav-button" aria-controls="admin-sidebar" aria-expanded="true" aria-label="Toggle sidebar" onclick="toggleDesktopNav(this)">☰</button>
         <h1 class="text-xl font-bold">{}</h1>
     </div>
     <div class="flex items-center gap-3">
@@ -187,13 +194,13 @@ pub fn render_shell(
         <span id="update-widget-asset" class="hidden max-w-[10rem] truncate text-[10px] text-orange-100/45 xl:inline"></span>
         <button id="update-apply-btn" class="ml-1 border-l pl-2 text-[10px] font-bold uppercase tracking-wider text-orange-100/80 transition hover:text-white" style="border-color: rgba(211,84,0,0.25);">Apply</button>
         </div>
-        <div class="flex items-center gap-2 px-3 py-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/10" id="health-badge">
+        <a href="/ui/health" class="flex items-center gap-2 px-3 py-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/10" id="health-badge">
         <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" id="health-badge-dot"></span>
         <span class="text-[10px] font-bold text-emerald-500 uppercase tracking-wider" id="health-badge-text">Operational</span>
-        </div>
+        </a>
     </div>
     </header>
-    <div class="p-8 space-y-6">
+    <div class="workspace p-8 space-y-6">
     {}
     </div>
 </main>
@@ -207,7 +214,17 @@ pub fn render_shell(
     </div>
 </div>
 <script>
+function htmlText(value) {{
+    const text = document.createElement('span');
+    text.textContent = value;
+    return text.innerHTML.replaceAll('"','&quot;').replaceAll("'",'&#39;');
+}}
+function encodedArgument(value) {{
+    return encodeURIComponent(value).replaceAll("'",'%27');
+}}
+let modalTimer;
 function showModal(title, message, isError) {{
+    clearTimeout(modalTimer);
     const titleEl = document.getElementById('global-modal-title');
     const msgEl = document.getElementById('global-modal-message');
     const actionsEl = document.getElementById('global-modal-actions');
@@ -248,14 +265,29 @@ function hideModal() {{
     const modal = document.getElementById('global-modal');
     modal.classList.add('opacity-0');
     document.getElementById('global-modal-content').classList.add('scale-95');
-    setTimeout(() => {{ modal.classList.add('hidden'); }}, 300);
+    modalTimer=setTimeout(() => {{ modal.classList.add('hidden'); }}, 200);
+}}
+try {{
+    if (localStorage.getItem('compact-nav') === 'true') {{
+        document.body.classList.add('nav-collapsed');
+        document.querySelector('.desktop-nav-button').setAttribute('aria-expanded','false');
+    }}
+}} catch {{}}
+function toggleDesktopNav(button) {{
+    const collapsed = document.body.classList.toggle('nav-collapsed');
+    button.setAttribute('aria-expanded',String(!collapsed));
+    try {{ localStorage.setItem('compact-nav',String(collapsed)); }} catch {{}}
 }}
 function setSidebarOpen(isOpen) {{
     const sidebar = document.getElementById('admin-sidebar');
     const overlay = document.getElementById('sidebar-overlay');
     const toggle = document.getElementById('sidebar-toggle');
     if (!sidebar || !overlay) return;
+    const wasOpen = sidebar.classList.contains('open');
     sidebar.classList.toggle('open', isOpen);
+    document.querySelector('.admin-main').inert = isOpen;
+    if (isOpen) sidebar.querySelector('.sidebar-close-btn').focus();
+    else if (wasOpen) toggle?.focus();
     overlay.classList.toggle('open', isOpen);
     document.body.classList.toggle('sidebar-open', isOpen);
     if (toggle) toggle.setAttribute('aria-expanded', String(isOpen));
@@ -291,7 +323,12 @@ for (const [pid, h] of Object.entries(healthStates)) {{
 const bText = document.getElementById('health-badge-text');
 const bDot = document.getElementById('health-badge-dot');
 const bCont = document.getElementById('health-badge');
-if (worstState === "Healthy") {{
+if (!Object.keys(healthStates).length) {{
+    bText.innerText = 'Awaiting health data';
+    bText.className = 'text-xs text-slate-500';
+    bDot.className = 'hidden';
+    bCont.className = 'text-xs';
+}} else if (worstState === "Healthy") {{
     bText.innerText = "Operational"; bText.className = "text-[10px] font-bold text-emerald-500 uppercase tracking-wider";
     bDot.className = "w-2 h-2 rounded-full bg-emerald-500 animate-pulse";
     bCont.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20";
@@ -336,11 +373,31 @@ async function checkForUpdate() {{
     }}
 }}
 checkForUpdate();
+// Label each mobile value from its column header, including dynamically paged rows.
+function labelRows(root) {{
+    for(const row of root.querySelectorAll('tbody tr')) {{
+        const headers=row.closest('table').tHead?.rows[0]?.cells;
+        if(!headers) continue;
+        for(const cell of row.cells) {{
+            if(cell.colSpan===1) cell.dataset.column=headers[cell.cellIndex]?.textContent.trim()||'';
+        }}
+    }}
+}}
+const workspace=document.querySelector('.workspace');
+labelRows(workspace);
+new MutationObserver(changes=>{{
+    const tables = new Set();
+    for(const change of changes) {{
+        if(change.target.matches('tbody,table')) tables.add(change.target.closest('table'));
+    }}
+    for(const table of tables) if(table) labelRows(table);
+}}).observe(workspace,{{childList:true,subtree:true}});
 </script>
 {}
 </body>
 </html>"##,
         head,
+        active_nav,
         nav,
         env!("CARGO_PKG_VERSION"),
         uptime_str,
@@ -359,7 +416,9 @@ checkForUpdate();
                     )
                 })
                 .collect();
-            serde_json::to_string(&health_map).unwrap_or("{}".into())
+            serde_json::to_string(&health_map)
+                .unwrap_or("{}".into())
+                .replace('<', r"\u003c")
         },
         scripts
     )
@@ -425,7 +484,7 @@ pub async fn render_dashboard(state: &AppState) -> String {
         .unwrap_or(0);
 
     let provider_latencies: std::collections::HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
-        "SELECT selected_provider_id, CAST(AVG(latency_ms) AS INTEGER) FROM request_log WHERE status = 'success' GROUP BY selected_provider_id"
+        "SELECT selected_provider_id, CAST(AVG(latency_ms) AS INTEGER) FROM request_log WHERE status = 'success' AND selected_provider_id IS NOT NULL AND latency_ms IS NOT NULL GROUP BY selected_provider_id"
     )
     .fetch_all(&state.db).await.unwrap_or_default().into_iter().collect();
 
@@ -462,19 +521,20 @@ pub async fn render_dashboard(state: &AppState) -> String {
             .unwrap_or("--".to_string());
         provider_rows.push_str(&format!(
             r#"<tr><td class="px-6 py-4 font-bold">{}</td><td class="px-6 py-4">{}</td><td class="px-6 py-4 font-mono">{}</td></tr>"#,
-            p.id, status_html, lat
+            escape_html(&p.id), status_html, lat
         ));
     }
 
     let content = format!(
         r##"
+        <a class="attention" id="attention" hidden></a>
         <div class="flex items-center justify-between mb-2">
             <div class="text-xs font-bold text-slate-500 uppercase tracking-widest">Performance Metrics</div>
             <div class="period-selector" id="main-period-selector">
-                <div class="period-btn active" onclick="changePeriod('24h')">24H</div>
-                <div class="period-btn" onclick="changePeriod('7d')">7D</div>
-                <div class="period-btn" onclick="changePeriod('30d')">30D</div>
-                <div class="period-btn" onclick="changePeriod('1y')">1Y</div>
+                <button class="period-btn active" onclick="changePeriod('24h')">24H</button>
+                <button class="period-btn" onclick="changePeriod('7d')">7D</button>
+                <button class="period-btn" onclick="changePeriod('30d')">30D</button>
+                <button class="period-btn" onclick="changePeriod('1y')">1Y</button>
             </div>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
@@ -506,14 +566,14 @@ pub async fn render_dashboard(state: &AppState) -> String {
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div class="lg:col-span-2 glass-card p-6">
             <div class="flex items-center justify-between mb-6">
-                <h3 class="font-bold text-slate-300">Token Scavenging Efficiency</h3>
+                <h3 class="font-bold text-slate-300">Token usage</h3>
                 <div class="text-[10px] text-slate-500 font-mono" id="traffic-period-label">PAST 24 HOURS</div>
             </div>
-            <div class="h-64"><canvas id="trafficChart"></canvas></div>
+            <div class="h-64"><div id="trafficChart"></div></div>
           </div>
           <div class="lg:col-span-1 glass-card p-6">
-            <h3 class="font-bold text-slate-300 mb-6">Provider Distribution</h3>
-            <div class="h-64 flex flex-col justify-between"><canvas id="providerChart"></canvas></div>
+            <h3 class="font-bold text-slate-300 mb-6">Tokens by provider</h3>
+            <div class="h-64 flex flex-col justify-between"><div id="providerChart"></div></div>
           </div>
         </div>
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -541,35 +601,62 @@ pub async fn render_dashboard(state: &AppState) -> String {
 
     let scripts = format!(
         r##"<script>
-      Chart.defaults.color = "#64748b"; Chart.defaults.font.family = "Inter";
-      let trafficChart, providerChart;
-      
-      const initCharts = (trafficData, providerData) => {{
-          const ctxTraffic = document.getElementById("trafficChart").getContext("2d");
-          const gradientFox = ctxTraffic.createLinearGradient(0, 0, 0, 400);
-          gradientFox.addColorStop(0, "rgba(211, 84, 0, 0.3)"); gradientFox.addColorStop(1, "rgba(211, 84, 0, 0)");
-          
-          trafficChart = new Chart(ctxTraffic, {{
-            type: "line",
-            data: {{
-              labels: trafficData.labels || [],
-              datasets: [
-                {{ label: "Scavenged Tokens (Free)", data: trafficData.free_tokens || [], borderColor: "#D35400", backgroundColor: gradientFox, fill: true, tension: 0.4, borderWidth: 2, pointRadius: 3 }},
-                {{ label: "Paid Overflow", data: trafficData.paid_tokens || [], borderColor: "#00F5FF", borderDash: [5, 5], fill: false, tension: 0.4, borderWidth: 1.5, pointRadius: 3 }}
-              ]
-            }},
-            options: {{ responsive: true, maintainAspectRatio: false, plugins: {{ legend: {{ display: true, position: "top", align: "end", labels: {{ boxWidth: 10, usePointStyle: true }} }} }}, scales: {{ y: {{ beginAtZero: true, grid: {{ color: "rgba(255, 255, 255, 0.03)" }} }}, x: {{ grid: {{ display: false }} }} }} }}
+
+      const attention=document.getElementById('attention');
+      const issues=Array.from(document.querySelectorAll('tbody tr')).filter(row=>/Unhealthy|Degraded/.test(row.textContent));
+      if(issues.length) {{
+          attention.textContent=issues.length+' provider health issues · Check health →';
+          attention.href='/ui/health';
+          attention.hidden=false;
+      }}
+      function initCharts(traffic,providers) {{
+          const plot = document.getElementById('trafficChart');
+          const labels = traffic.labels || [];
+          const free = traffic.free_tokens || [];
+          const paid = traffic.paid_tokens || [];
+          const peak = Math.max(1,...labels.map((_,i)=>(free[i]||0)+(paid[i]||0)));
+          const bars = document.createElement('div');
+          bars.className='traffic-bars';
+          labels.forEach((label,i)=>{{
+              const bar=document.createElement('div');
+              bar.title=label+' · '+(free[i]||0)+' free · '+(paid[i]||0)+' paid';
+              bar.setAttribute('aria-label',bar.title);
+              bar.tabIndex=0;
+            const showValue=()=>range.textContent=bar.title;
+            bar.onfocus=bar.onmouseenter=bar.onclick=showValue;
+              for(const value of [paid[i],free[i]]) {{
+                  const segment=document.createElement('span');
+                  segment.style.height=(value||0)*100/peak+'%';
+                  bar.append(segment);
+              }}
+              bars.append(bar);
           }});
-          
-          providerChart = new Chart(document.getElementById("providerChart").getContext("2d"), {{
-            type: "doughnut",
-            data: {{
-              labels: providerData.labels || [],
-              datasets: [{{ data: providerData.data || [], backgroundColor: ["#D35400", "#E67E22", "#00FF9F", "#00F5FF", "#1e293b"], borderWidth: 0, hoverOffset: 10 }}]
-            }},
-            options: {{ responsive: true, maintainAspectRatio: false, cutout: "70%", plugins: {{ legend: {{ position: "bottom", labels: {{ boxWidth: 8, padding: 20 }} }} }} }}
+          const totals = document.createElement('div');
+          totals.className='chart-key';
+          const total = values=>values.reduce((sum,n)=>sum+n,0).toLocaleString();
+          for (const [values,label] of [[free,'free'],[paid,'paid']]) {{
+              const key=document.createElement('span');
+              key.textContent=total(values)+' '+label;
+              totals.append(key);
+          }}
+          const range=document.createElement('small');
+          range.textContent=labels.length>1 ? labels[0]+'  –  '+labels[labels.length-1] : labels[0] || 'No usage yet';
+          plot.replaceChildren(totals,bars,range);
+          const list=document.getElementById('providerChart');
+          list.replaceChildren();
+          const counts=providers.data||[];
+          (providers.labels||[]).forEach((label,i)=>{{
+              const row=document.createElement('div');
+              row.textContent=label+' · '+counts[i].toLocaleString();
+              const meter=document.createElement('progress');
+              meter.setAttribute('aria-label',label);
+              meter.max=Math.max(1,...counts);
+              meter.value=counts[i];
+              row.append(meter);
+              list.append(row);
           }});
-      }};
+          if (!counts.length) list.textContent='No requests during this period.';
+      }}
 
       let currentAnalyticsPeriod = "24h";
       let analyticsRefreshInFlight = false;
@@ -592,15 +679,7 @@ pub async fn render_dashboard(state: &AppState) -> String {
                   fetch(`/admin/analytics/metrics?period=${{period}}`).then(r => r.json())
               ]);
 
-              trafficChart.data.labels = traffic.labels || [];
-              trafficChart.data.datasets[0].data = traffic.free_tokens || [];
-              trafficChart.data.datasets[1].data = traffic.paid_tokens || [];
-              trafficChart.update();
-
-              providerChart.data.labels = dist.labels || [];
-              providerChart.data.datasets[0].data = dist.data || [];
-              providerChart.update();
-
+              initCharts(traffic,dist);
               let totalTokens = 0, totalCost = 0;
               const confidences = new Set();
               (summary.series || []).forEach(s => {{
@@ -652,7 +731,7 @@ pub async fn render_dashboard(state: &AppState) -> String {
           }}
           icon.style.display = '';
           const parts = Array.from(confidences).filter(Boolean);
-          const lines = parts.map(c => '<div>' + humanizeConfidence(c) + '</div>').join('');
+          const lines = parts.map(c => '<div>' + htmlText(humanizeConfidence(c)) + '</div>').join('');
           tooltip.innerHTML = '<div class=\'font-bold text-cyan-400 mb-1\'>Pricing Sources</div>' + lines;
       }}
 
@@ -700,11 +779,15 @@ pub async fn render_dashboard(state: &AppState) -> String {
           if (el.childNodes.length > 100) el.removeChild(el.firstChild);
       }};
     </script>"##,
-        serde_json::to_string(&hourly_traffic).unwrap_or("{}".into()),
-        serde_json::to_string(&provider_dist).unwrap_or("{}".into())
+        serde_json::to_string(&hourly_traffic)
+            .unwrap_or("{}".into())
+            .replace('<', r"\u003c"),
+        serde_json::to_string(&provider_dist)
+            .unwrap_or("{}".into())
+            .replace('<', r"\u003c")
     );
 
-    render_shell("Management Console", "dashboard", &content, &scripts, state)
+    render_shell("Dashboard", "dashboard", &content, &scripts, state)
 }
 
 /// Render the providers view.
@@ -736,8 +819,8 @@ pub async fn render_providers(state: &AppState) -> String {
         let button_label = if p.enabled { "Disable" } else { "Enable" };
         let button_class = if p.enabled { "btn-danger" } else { "btn" };
         rows.push_str(&format!(
-            r#"<tr><td class="font-mono text-sm text-cyan-400">{}</td><td class="text-sm">{}</td><td><span class="px-2 py-0.5 rounded {} text-[10px]">{}</span></td><td><div class="flex gap-2"><button class="{}" onclick="toggleProvider('{}',{})">{}</button><button class="btn" style="background:#334155;" onclick="testProvider('{}')">Test</button></div></td></tr>"#,
-            p.id, health_str, if p.enabled { "bg-emerald-500/10 text-emerald-500" } else { "bg-white/5 text-slate-500" }, if p.enabled { "Enabled" } else { "Disabled" }, button_class, p.id, next_enabled, button_label, p.id
+            r#"<tr><td class="font-mono text-sm text-cyan-400">{}</td><td class="text-sm">{}</td><td><span class="px-2 py-0.5 rounded {} text-[10px]">{}</span></td><td><div class="flex gap-2"><button class="{}" onclick="toggleProvider(this.dataset.provider,{})" data-provider="{}">{}</button><button class="btn" style="background:#334155;" onclick="testProvider(this.dataset.provider)" data-provider="{}">Test</button></div></td></tr>"#,
+            escape_html(&p.id), health_str, if p.enabled { "bg-emerald-500/10 text-emerald-500" } else { "bg-white/5 text-slate-500" }, if p.enabled { "Enabled" } else { "Disabled" }, button_class, next_enabled, escape_html(&p.id), button_label, escape_html(&p.id)
         ));
     }
     let content = format!(
@@ -752,7 +835,7 @@ pub async fn render_providers(state: &AppState) -> String {
             </div>
             <div id="mlx-status-body" class="text-sm text-slate-400">Checking MLX status…</div>
         </div>
-        <div class="glass-card provider-add-card p-6 mb-6">
+        <details class="advanced"><summary>Add provider</summary><div class="glass-card provider-add-card p-6 mb-6">
             <div class="flex items-center justify-between gap-4 mb-5">
                 <div>
                     <h3 class="font-bold">Add Provider</h3>
@@ -793,7 +876,7 @@ pub async fn render_providers(state: &AppState) -> String {
                 </label>
                 <button class="btn provider-add-btn" onclick="addProvider()">Add Provider</button>
             </div>
-        </div>
+        </div></details>
         <div class="glass-card overflow-hidden">
             <div class="px-6 py-4 border-b border-white/5 flex items-center justify-between bg-white/[0.02]">
                 <h3 class="font-bold">Configured Providers</h3>
@@ -880,7 +963,9 @@ pub async fn render_providers(state: &AppState) -> String {
 /// Render the models view.
 pub async fn render_models(state: &AppState) -> String {
     let models = crate::discovery::merge::get_all_models(state).await;
-    let models_json = serde_json::to_string(&models).unwrap_or("{}".into());
+    let models_json = serde_json::to_string(&models)
+        .unwrap_or("{}".into())
+        .replace('<', r"\u003c");
     let initial_rows = render_initial_model_rows(&models);
     let content = format!(
         r#"
@@ -888,8 +973,8 @@ pub async fn render_models(state: &AppState) -> String {
             <div class="px-6 py-4 border-b border-white/5 bg-white/[0.02] flex items-center justify-between gap-4">
                 <h3 class="font-bold">Model Catalog</h3>
                 <div class="flex gap-2 text-sm flex-1 max-w-md ml-auto">
-                    <input type="text" id="modelSearch" placeholder="Search models..." class="flex-1" onkeyup="renderTable()">
-                    <select id="providerFilter" onchange="renderTable()">
+                    <input type="text" aria-label="Search models" id="modelSearch" placeholder="Search models..." class="flex-1" onkeyup="renderTable()">
+                    <select aria-label="Filter by provider" id="providerFilter" onchange="renderTable()">
                         <option value="">All Providers</option>
                     </select>
                 </div>
@@ -925,7 +1010,7 @@ pub async fn render_models(state: &AppState) -> String {
         const providers = [...new Set(modelsArr.map(m => m.provider_id).filter(Boolean))].sort();
         select.innerHTML = '<option value="">All Providers</option>';
         providers.forEach(p => {{
-            select.innerHTML += `<option value="${{p}}">${{p}}</option>`;
+            select.add(new Option(p,p));
         }});
         if (providers.includes(current)) select.value = current;
     }}
@@ -976,8 +1061,8 @@ pub async fn render_models(state: &AppState) -> String {
                 const u = m.upstream_model_id || '?';
                 const p = m.provider_id || '?';
                 const intel = m.intelligence || {{}};
-                const tags = (intel.task_tags || []).slice(0, 3).map(t => `<span class="intelligence-pill intelligence-pill-task" title="Task capability">${{t}}</span>`).join('');
-                const modalities = (intel.modalities || []).map(t => `<span class="intelligence-pill intelligence-pill-modality" title="Input modality">${{t}}</span>`).join('');
+                const tags = (intel.task_tags || []).slice(0, 3).map(t => `<span class="intelligence-pill intelligence-pill-task" title="Task capability">${{htmlText(t)}}</span>`).join('');
+                const modalities = (intel.modalities || []).map(t => `<span class="intelligence-pill intelligence-pill-modality" title="Input modality">${{htmlText(t)}}</span>`).join('');
                 const context = intel.context_window ? `${{Number(intel.context_window).toLocaleString()}} ctx` : 'unknown ctx';
                 const freshness = m.freshness || intel.freshness || 'Unknown';
                 const freshnessScore = Math.round((m.freshness_score || intel.freshness_score || 0) * 100);
@@ -985,11 +1070,11 @@ pub async fn render_models(state: &AppState) -> String {
                 const next_enabled = !enabled;
                 const button_label = enabled ? "Disable" : "Enable";
                 const button_class = enabled ? "btn-danger" : "btn";
-                const prio = m.priority || 100;
+                const prio = Number(m.priority ?? 100);
                 const status_html = enabled 
                     ? `<span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-500 text-[10px]">Enabled</span>`
                     : `<span class="px-2 py-0.5 rounded bg-white/5 text-slate-500 text-[10px]">Disabled</span>`;
-                html += `<tr><td class="font-mono text-sm text-cyan-400">${{u}}<div class="text-[10px] text-slate-500 mt-1">${{intel.family || 'general'}} · ${{context}}</div></td><td class="text-sm">${{p}}</td><td><div class="intelligence-pills">${{tags}}${{modalities}}</div></td><td class="text-xs"><span class="text-slate-300">${{freshness}}</span><div class="text-[10px] text-slate-500">${{freshnessScore}}%</div></td><td>${{status_html}}</td><td><input type="number" value="${{prio}}" class="w-16 bg-black/20 border border-white/10 rounded px-2 py-0.5 text-xs text-center" onchange="updateModelPriority('${{p.replace(/'/g, "\\'")}}','${{u.replace(/'/g, "\\'")}}', this.value)"></td><td><button class="${{button_class}}" onclick="toggleModel('${{p.replace(/'/g, "\\'")}}','${{u.replace(/'/g, "\\'")}}',${{next_enabled}})">${{button_label}}</button></td></tr>`;
+                html += `<tr><td class="font-mono text-sm text-cyan-400">${{htmlText(u)}}<div class="text-[10px] text-slate-500 mt-1">${{htmlText(intel.family || 'general')}} · ${{context}}</div></td><td class="text-sm">${{htmlText(p)}}</td><td><div class="intelligence-pills">${{tags}}${{modalities}}</div></td><td class="text-xs"><span class="text-slate-300">${{htmlText(freshness)}}</span><div class="text-[10px] text-slate-500">${{freshnessScore}}%</div></td><td>${{status_html}}</td><td><input type="number" value="${{prio}}" class="w-16 bg-black/20 border border-white/10 rounded px-2 py-0.5 text-xs text-center" onchange="updateModelPriority(decodeURIComponent('${{encodedArgument(p)}}'),decodeURIComponent('${{encodedArgument(u)}}'), this.value)"></td><td><button class="${{button_class}}" onclick="toggleModel(decodeURIComponent('${{encodedArgument(p)}}'),decodeURIComponent('${{encodedArgument(u)}}'),${{next_enabled}})">${{button_label}}</button></td></tr>`;
             }});
         }}
         document.getElementById('modelsTableBody').innerHTML = html;
@@ -1222,7 +1307,7 @@ pub async fn render_routing(state: &AppState) -> String {
                 </div>
             </div>
         </div>"#,
-        order,
+        escape_html(&order),
         config.routing.free_first,
         config.routing.allow_paid_fallback,
         if config.routing.agent.enabled {
@@ -1290,7 +1375,7 @@ pub async fn render_usage(state: &AppState) -> String {
             let inp = entry.get("input_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
             let out = entry.get("output_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
             let cost = entry.get("estimated_cost_usd").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            format!(r#"<tr><td class="font-bold">{}</td><td class="font-mono">{}</td><td class="font-mono">{}</td><td class="font-mono text-emerald-400">${:.4}</td></tr>"#, p, inp, out, cost)
+            format!(r#"<tr><td class="font-bold">{}</td><td class="font-mono">{}</td><td class="font-mono">{}</td><td class="font-mono text-emerald-400">${:.4}</td></tr>"#, escape_html(p), inp, out, cost)
         }).collect::<Vec<_>>().join("\n"),
         None => "<tr><td colspan=\"4\" class=\"px-6 py-4 text-center text-slate-500\">No usage data</td></tr>".into(),
     };
@@ -1303,7 +1388,7 @@ pub async fn render_usage(state: &AppState) -> String {
             let output = rate.get("output_per_1m").and_then(|v| v.as_f64()).map(|v| format!("${:.4}", v)).unwrap_or_else(|| "-".into());
             let confidence = rate.get("confidence").and_then(|v| v.as_str()).unwrap_or("unknown");
             let source = rate.get("source_kind").and_then(|v| v.as_str()).unwrap_or("unknown");
-            format!(r#"<tr class="pricing-row" data-provider="{}" data-model="{}"><td class="font-bold">{}</td><td class="font-mono text-xs text-cyan-400">{}</td><td class="font-mono">{}</td><td class="font-mono">{}</td><td class="font-mono">{}</td><td><span class="px-2 py-0.5 rounded bg-white/5 text-[10px] uppercase">{}</span></td><td class="text-xs text-slate-400">{}</td></tr>"#, provider, model, provider, model, input, cached, output, confidence, source)
+            format!(r#"<tr class="pricing-row" data-provider="{}" data-model="{}"><td class="font-bold">{}</td><td class="font-mono text-xs text-cyan-400">{}</td><td class="font-mono">{}</td><td class="font-mono">{}</td><td class="font-mono">{}</td><td><span class="px-2 py-0.5 rounded bg-white/5 text-[10px] uppercase">{}</span></td><td class="text-xs text-slate-400">{}</td></tr>"#, escape_html(provider), escape_html(model), escape_html(provider), escape_html(model), input, cached, output, escape_html(confidence), escape_html(source))
         }).collect::<Vec<_>>().join("\n"),
         _ => "<tr><td colspan=\"7\" class=\"px-6 py-4 text-center text-slate-500\">No pricing data</td></tr>".into(),
     };
@@ -1315,7 +1400,7 @@ pub async fn render_usage(state: &AppState) -> String {
             let last_success = source.get("last_success_at").and_then(|v| v.as_str()).unwrap_or("-");
             let error = source.get("last_error_summary").and_then(|v| v.as_str()).unwrap_or("");
             let color = if status == "ok" { "text-emerald-400" } else { "text-red-400" };
-            format!(r#"<tr><td class="font-bold">{}</td><td class="font-mono text-xs">{}</td><td class="{} text-xs font-bold uppercase">{}</td><td class="font-mono text-xs">{}</td><td class="text-xs text-slate-500">{}</td></tr>"#, provider, kind, color, status, last_success, error)
+            format!(r#"<tr><td class="font-bold">{}</td><td class="font-mono text-xs">{}</td><td class="{} text-xs font-bold uppercase">{}</td><td class="font-mono text-xs">{}</td><td class="text-xs text-slate-500">{}</td></tr>"#, escape_html(provider), escape_html(kind), color, escape_html(status), escape_html(last_success), escape_html(error))
         }).collect::<Vec<_>>().join("\n"),
         _ => "<tr><td colspan=\"5\" class=\"px-6 py-4 text-center text-slate-500\">No pricing sources checked yet</td></tr>".into(),
     };
@@ -1331,7 +1416,7 @@ pub async fn render_usage(state: &AppState) -> String {
             <div class="px-6 py-4 border-b border-white/5 bg-white/[0.02] flex items-center justify-between gap-4 flex-wrap">
                 <h3 class="font-bold">Pricing Catalog</h3>
                 <div class="flex items-center gap-3">
-                    <input type="text" id="pricing-search" placeholder="Filter provider or model..." class="bg-white/5 border border-white/10 rounded px-3 py-1 text-sm w-48 focus:outline-none focus:border-cyan-400/50" oninput="filterPricing()">
+                    <input type="text" aria-label="Filter pricing" id="pricing-search" placeholder="Filter provider or model..." class="bg-white/5 border border-white/10 rounded px-3 py-1 text-sm w-48 focus:outline-none focus:border-cyan-400/50" oninput="filterPricing()">
                     <button class="btn" onclick="refreshPricing()">Refresh Pricing</button>
                 </div>
             </div>
@@ -1587,7 +1672,7 @@ pub async fn render_projects(state: &AppState) -> String {
         chips.innerHTML = selectedProjectModelGroups.map(group => `
             <span class="project-combobox-chip">
                 <span>${escapeProjectHtml(group)}</span>
-                <button type="button" onclick="removeProjectModelGroup('${encodeURIComponent(group)}')" aria-label="Remove ${escapeProjectHtml(group)}">&times;</button>
+                <button type="button" onclick="removeProjectModelGroup('${encodedArgument(group)}')" aria-label="Remove ${escapeProjectHtml(group)}">&times;</button>
             </span>
         `).join('');
     }
@@ -1602,7 +1687,7 @@ pub async fn render_projects(state: &AppState) -> String {
         }
         if (highlightedProjectModelIndex >= candidates.length) highlightedProjectModelIndex = candidates.length - 1;
         options.innerHTML = candidates.map((group, index) => `
-            <button type="button" class="project-combobox-option ${index === highlightedProjectModelIndex ? 'active' : ''}" role="option" onclick="selectProjectModelGroup('${encodeURIComponent(group)}')">
+            <button type="button" class="project-combobox-option ${index === highlightedProjectModelIndex ? 'active' : ''}" role="option" onclick="selectProjectModelGroup('${encodedArgument(group)}')">
                 <span>${escapeProjectHtml(group)}</span>
             </button>
         `).join('');
@@ -1707,7 +1792,7 @@ pub async fn render_projects(state: &AppState) -> String {
             <div class="project-key-secret" role="group" aria-label="Issued project API key">
                 <code id="issued-project-key" class="project-key-value">${escapeProjectHtml(apiKey)}</code>
                 <button type="button" class="project-key-copy-btn" id="project-key-copy-btn" onclick="copyIssuedProjectKey()" aria-label="Copy project API key" title="Copy project API key">
-                    <i class="fas fa-copy" aria-hidden="true"></i>
+                    Copy
                 </button>
             </div>
         `;
@@ -1736,12 +1821,12 @@ pub async fn render_projects(state: &AppState) -> String {
                 document.execCommand('copy');
                 textarea.remove();
             }
-            button.innerHTML = '<i class="fas fa-check" aria-hidden="true"></i>';
+            button.innerHTML = 'Copied';
             button.setAttribute('aria-label', 'Project API key copied');
             button.setAttribute('title', 'Copied');
             button.classList.add('project-key-copy-success');
         } catch (e) {
-            button.innerHTML = '<i class="fas fa-exclamation-triangle" aria-hidden="true"></i>';
+            button.innerHTML = 'Retry';
             button.setAttribute('aria-label', 'Copy project API key failed');
             button.setAttribute('title', 'Copy failed');
         }
@@ -1818,17 +1903,28 @@ pub async fn render_projects(state: &AppState) -> String {
 /// Render the health view.
 pub async fn render_health(state: &AppState) -> String {
     let mut rows = String::new();
+    for provider in state.config().providers.iter().filter(|p| p.enabled) {
+        if !state.health_states.contains_key(&provider.id) {
+            rows.push_str(&format!(
+                "<tr><td>{}</td><td>Awaiting probe</td><td>N/A</td></tr>",
+                escape_html(&provider.id)
+            ));
+        }
+    }
     for entry in state.health_states.iter() {
-        let pid = entry.key();
+        let pid = escape_html(entry.key());
         let hs = entry.value();
         rows.push_str(&format!(r#"<tr><td class="font-bold">{}</td><td class="text-cyan-400 text-sm">{:?}</td><td class="font-mono">{}</td></tr>"#, pid, hs.state, hs.recent_successes + hs.recent_failures));
+    }
+    if rows.is_empty() {
+        rows.push_str(r#"<tr><td colspan="3">No provider health observations yet.</td></tr>"#);
     }
     let content = format!(
         r#"
         <div class="glass-card overflow-hidden">
             <div class="px-6 py-4 border-b border-white/5 bg-white/[0.02]"><h3 class="font-bold">Provider Health States</h3></div>
             <div class="p-0 overflow-x-auto">
-                <table class="w-full text-left"><thead class="text-slate-500 border-b border-white/5 bg-white/[0.01]"><tr><th>Provider</th><th>State</th><th>Total Requests</th></tr></thead><tbody class="divide-y divide-white/5">{}</tbody></table>
+                <table class="w-full text-left"><thead class="text-slate-500 border-b border-white/5 bg-white/[0.01]"><tr><th>Provider</th><th>State</th><th>Recent requests</th></tr></thead><tbody class="divide-y divide-white/5">{}</tbody></table>
             </div>
         </div>"#,
         rows
@@ -1979,7 +2075,7 @@ pub async fn render_observability(state: &AppState) -> String {
         <div class="flex items-center justify-between gap-4 mb-2">
             <div class="text-xs font-bold text-slate-500 uppercase tracking-widest">Incident Console</div>
             <div class="flex gap-2">
-                <select id="observability-period" class="bg-white/5 border border-white/10 rounded px-3 py-2 text-sm" onchange="refreshObservability()">
+                <select aria-label="Reporting period" id="observability-period" class="bg-white/5 border border-white/10 rounded px-3 py-2 text-sm" onchange="refreshObservability()">
                     <option value="24h">24H</option>
                     <option value="7d">7D</option>
                     <option value="30d">30D</option>
@@ -1987,7 +2083,7 @@ pub async fn render_observability(state: &AppState) -> String {
                 <button class="btn" onclick="downloadDiagnosticBundle()">Export Bundle</button>
             </div>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4">
+        <div class="metrics grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4">
             <div class="glass-card p-5"><div class="text-xs font-bold text-slate-500 uppercase">Requests</div><div id="obs-requests" class="text-3xl font-bold mt-2">{}</div></div>
             <div class="glass-card p-5"><div class="text-xs font-bold text-slate-500 uppercase">Success</div><div id="obs-success" class="text-3xl font-bold mt-2 text-emerald-400">{:.1}%</div></div>
             <div class="glass-card p-5"><div class="text-xs font-bold text-slate-500 uppercase">429 Rate</div><div id="obs-rate-limit" class="text-3xl font-bold mt-2 text-yellow-400">{:.1}%</div></div>
@@ -2017,7 +2113,7 @@ pub async fn render_observability(state: &AppState) -> String {
                     <h3 id="trace-drawer-heading" class="font-bold mt-1">Trace Timeline</h3>
                     <span id="trace-title" class="trace-drawer-request">Select a request</span>
                 </div>
-                <button id="trace-drawer-close" class="trace-drawer-close" type="button" onclick="closeTraceDrawer()" aria-label="Close trace drawer"><i class="fas fa-times" aria-hidden="true"></i></button>
+                <button id="trace-drawer-close" class="trace-drawer-close" type="button" onclick="closeTraceDrawer()" aria-label="Close trace drawer">×</button>
             </div>
             <pre id="trace-detail" class="trace-drawer-content" aria-live="polite"></pre>
         </aside>"#,
@@ -2124,13 +2220,34 @@ pub async fn render_observability(state: &AppState) -> String {
 pub async fn render_logs(state: &AppState) -> String {
     let content = r#"
         <div class="glass-card overflow-hidden flex flex-col h-[calc(100vh-12rem)]">
-            <div class="px-6 py-4 border-b border-white/5 bg-white/[0.02]"><h3 class="font-bold">System Log Stream</h3></div>
+            <div class="toolbar"><h3>System Log Stream</h3><input type="search" id="log-filter" aria-label="Filter logs" placeholder="Filter live logs"><button class="btn" id="pause-log">Pause</button></div>
             <div id="logs" aria-live="polite" class="flex-1 p-4 bg-[#010409] font-mono text-[10px] leading-relaxed overflow-y-auto text-slate-400">
             </div>
         </div>"#;
     let scripts = r#"<script>
       const es=new EventSource('/admin/logs/stream');
-      es.onmessage=(e)=>{ const el=document.getElementById('logs'); const line=document.createElement('div'); line.className="mb-1"; line.textContent=e.data; el.appendChild(line); el.scrollTop=el.scrollHeight; };
+      const logs=document.getElementById('logs');
+      const filter=document.getElementById('log-filter');
+      const pause=document.getElementById('pause-log');
+      const entries=[];
+      let paused=false;
+      function renderLogs(){
+          const query=filter.value.toLowerCase();
+          logs.textContent=entries.filter(line=>line.toLowerCase().includes(query)).join('\n') || (query ? 'No matching events.' : 'Waiting for events…');
+          logs.scrollTop=logs.scrollHeight;
+      }
+      filter.oninput=renderLogs;
+      pause.onclick=()=>{
+          paused=!paused;
+          pause.textContent=paused?'Resume':'Pause';
+          if(!paused) renderLogs();
+      };
+      es.onmessage=e=>{
+          entries.push(e.data);
+          if(entries.length>300)entries.shift();
+          if(!paused)renderLogs();
+      };
+      renderLogs();
     </script>"#;
     render_shell("Logs", "logs", content, scripts, state)
 }
@@ -2139,23 +2256,16 @@ pub async fn render_logs(state: &AppState) -> String {
 pub async fn render_config(state: &AppState) -> String {
     let snapshots = sqlx::query_as::<_, (i64, String, String)>("SELECT id, created_at, source FROM config_snapshots ORDER BY id DESC LIMIT 20")
         .fetch_all(&state.db).await.unwrap_or_default().into_iter()
-        .map(|(id, created_at, source)| format!(r#"<tr><td class="font-mono text-cyan-400">{}</td><td class="text-sm">{}</td><td class="text-sm">{}</td><td><button class="btn" style="background:#334155;" onclick="rollback({})">Rollback</button></td></tr>"#, id, created_at, source, id))
+        .map(|(id, created_at, source)| format!(r#"<tr><td class="font-mono text-cyan-400">{}</td><td class="text-sm">{}</td><td class="text-sm">{}</td><td><button class="btn" style="background:#334155;" onclick="rollback({})">Rollback</button></td></tr>"#, id, escape_html(&created_at), escape_html(&source), id))
         .collect::<Vec<_>>().join("\n");
 
     let models = crate::discovery::merge::get_all_models(state).await;
-    let models_json = serde_json::to_string(&models).unwrap_or("{}".into());
+    let models_json = serde_json::to_string(&models)
+        .unwrap_or("{}".into())
+        .replace('<', r"\u003c");
     let content = format!(
         r#"
         <div class="grid gap-6">
-            <div class="glass-card overflow-hidden flex flex-col">
-                <div class="px-6 py-4 border-b border-white/5 bg-white/[0.02] flex items-center justify-between">
-                    <h3 class="font-bold">Raw JSON Configuration</h3>
-                    <button class="btn" onclick="saveConfig()">Deploy Configuration</button>
-                </div>
-                <div class="p-4 bg-black/50">
-                    <textarea id="raw-config" class="w-full h-[400px] font-mono text-[10px] p-4 bg-transparent border-0 text-cyan-400 focus:ring-0" spellcheck="false">Loading...</textarea>
-                </div>
-            </div>
             <div class="glass-card p-6">
                 <h3 class="font-bold mb-4 text-emerald-400">Model Group Editor</h3>
                 <div class="flex flex-col gap-4">
@@ -2198,6 +2308,17 @@ pub async fn render_config(state: &AppState) -> String {
                     </table>
                 </div>
             </div>
+            <details class="advanced"><summary>Advanced configuration</summary>
+            <div class="glass-card overflow-hidden flex flex-col">
+                <div class="px-6 py-4 border-b border-white/5 bg-white/[0.02] flex items-center justify-between">
+                    <h3 class="font-bold">Raw JSON Configuration</h3>
+                    <button class="btn" onclick="saveConfig()">Deploy Configuration</button>
+                </div>
+                <div class="p-4 bg-black/50">
+                    <textarea aria-label="Raw configuration" id="raw-config" class="w-full h-[400px] font-mono text-[10px] p-4 bg-transparent border-0 text-cyan-400 focus:ring-0" spellcheck="false">Loading...</textarea>
+                </div>
+            </div>
+            </details>
             <div class="glass-card overflow-hidden">
                 <div class="px-6 py-4 border-b border-white/5 bg-white/[0.02]"><h3 class="font-bold">Configuration Rollback</h3></div>
                 <div class="p-0 overflow-x-auto">
@@ -2243,7 +2364,7 @@ pub async fn render_config(state: &AppState) -> String {
     }}
 
     function encodeTarget(target) {{
-        return encodeURIComponent(JSON.stringify(targetPayload(target)));
+        return encodedArgument(JSON.stringify(targetPayload(target)));
     }}
 
     function decodeTarget(encoded) {{
@@ -2259,7 +2380,12 @@ pub async fn render_config(state: &AppState) -> String {
             tag.className = target.provider_id
                 ? 'model-tag px-2 py-1 bg-emerald-500/10 text-emerald-300 text-xs rounded border border-emerald-500/20 flex items-center gap-2'
                 : 'model-tag px-2 py-1 bg-cyan-500/10 text-cyan-400 text-xs rounded border border-cyan-500/20 flex items-center gap-2';
-            tag.innerHTML = `<span class="font-mono">${{targetLabel(target)}}</span> <i class="fas fa-times cursor-pointer hover:text-white" onclick="removeModel('${{targetKey(target)}}')"></i>`;
+            const remove = document.createElement('button');
+            remove.type='button';
+            remove.textContent='×';
+            remove.setAttribute('aria-label','Remove '+targetLabel(target));
+            remove.onclick=()=>removeModel(targetKey(target));
+            tag.append(targetLabel(target),remove);
             tagsContainer.insertBefore(tag, targetMode);
         }});
     }}
@@ -2341,7 +2467,7 @@ pub async fn render_config(state: &AppState) -> String {
                 : {{ provider_id: m.provider_id, model_id: m.upstream_model_id }};
             return `
             <div class="px-4 py-2 hover:bg-white/5 cursor-pointer flex justify-between items-center gap-4 group" onclick="addModel('${{encodeTarget(target)}}')">
-                <span class="text-sm text-slate-200 font-mono truncate">${{m.upstream_model_id}}</span>
+                <span class="text-sm text-slate-200 font-mono truncate">${{htmlText(m.upstream_model_id)}}</span>
                 <span class="text-[10px] text-slate-500 group-hover:text-cyan-400 shrink-0">${{mode === 'any' ? 'Any provider' : m.provider_id}}</span>
             </div>
         `}}).join('');
@@ -2362,26 +2488,26 @@ pub async fn render_config(state: &AppState) -> String {
 
             body.innerHTML = modelGroups.map(group => {{
                 const targets = Array.isArray(group.target) ? group.target : [group.target];
-                const encodedTargets = encodeURIComponent(JSON.stringify(targets));
+                const encodedTargets = encodedArgument(JSON.stringify(targets));
                 return `
                 <tr>
-                    <td class="px-6 py-4 font-mono text-cyan-400">${{group.name}}</td>
+                    <td class="px-6 py-4 font-mono text-cyan-400">${{htmlText(group.name)}}</td>
                     <td class="px-6 py-4">
                         <div class="flex flex-wrap gap-1">
                             ${{targets.map(t => {{
                                 const target = normalizeTarget(t);
                                 const classes = target.provider_id ? 'text-emerald-300 border-emerald-500/20' : 'text-cyan-300 border-cyan-500/20';
-                                return `<span class="text-[10px] bg-white/5 px-2 py-0.5 rounded border ${{classes}} font-mono">${{targetLabel(target)}}</span>`;
+                                return `<span class="text-[10px] bg-white/5 px-2 py-0.5 rounded border ${{classes}} font-mono">${{htmlText(targetLabel(target))}}</span>`;
                             }}).join('')}}
                         </div>
                     </td>
                     <td class="px-6 py-4 text-right">
                         <div class="flex justify-end gap-2">
-                            <button onclick="editModelGroup('${{group.name.replace(/'/g, "\\'")}}', '${{encodedTargets}}')" class="p-2 text-emerald-400 hover:bg-emerald-400/10 rounded transition-colors" title="Edit">
-                                <i class="fas fa-edit"></i>
+                            <button onclick="editModelGroup(decodeURIComponent('${{encodedArgument(group.name)}}'), '${{encodedTargets}}')" class="p-2 text-emerald-400 hover:bg-emerald-400/10 rounded transition-colors" title="Edit">
+                                Edit
                             </button>
-                            <button onclick="deleteModelGroup('${{group.name.replace(/'/g, "\\'")}}')" class="p-2 text-red-400 hover:bg-red-400/10 rounded transition-colors" title="Delete">
-                                <i class="fas fa-trash-alt"></i>
+                            <button onclick="deleteModelGroup(decodeURIComponent('${{encodedArgument(group.name)}}'))" class="p-2 text-red-400 hover:bg-red-400/10 rounded transition-colors" title="Delete">
+                                Delete
                             </button>
                         </div>
                     </td>
@@ -2460,17 +2586,48 @@ fn render_config_html(content: &str, scripts: &str, state: &AppState) -> String 
 }
 
 pub async fn render_audit(state: &AppState) -> String {
-    let content = r#"<div class="glass-card p-6"><h3 class="font-bold text-emerald-400 mb-2">Audit History</h3><p class="text-sm text-slate-400">Configuration change history is recorded as actions are performed. View the raw DB for details.</p></div>"#;
-    render_shell("Audit", "audit", content, "", state)
+    let data = crate::db::models::get_audit_entries(state).await;
+    let mut rows = String::new();
+    for entry in data["entries"].as_array().into_iter().flatten() {
+        let field = |key: &str| escape_html(entry[key].as_str().unwrap_or("N/A"));
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            field("created_at"),
+            field("actor"),
+            field("action"),
+            field("target_type")
+        ));
+    }
+    let content = format!(
+        r#"<section class="glass-card"><div class="toolbar"><h3>Recent changes</h3><input id="audit-search" type="search" aria-label="Filter recent changes" placeholder="Filter last 100 changes"></div>
+    <div class="overflow-x-auto"><table class="w-full"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead><tbody>{rows}</tbody></table></div>
+    <p id="audit-empty" class="p-6" hidden>No matching changes.</p></section>"#
+    );
+    let scripts = r#"<script>
+    const search=document.getElementById('audit-search');
+    function filterAudit(){
+        let count=0;
+        for(const row of document.querySelectorAll('tbody tr')){
+            row.hidden=!row.textContent.toLowerCase().includes(search.value.trim().toLowerCase());
+            if(!row.hidden) count++;
+        }
+        document.getElementById('audit-empty').hidden=count>0;
+    }
+    search.oninput=filterAudit;
+    filterAudit();
+    </script>"#;
+    render_shell("Audit", "audit", &content, scripts, state)
 }
 
 /// Render the interactive Chat Tester page.
 pub async fn render_chat(state: &AppState) -> String {
     let models = crate::discovery::merge::get_all_models(state).await;
-    let models_json = serde_json::to_string(&models).unwrap_or("{}".into());
+    let models_json = serde_json::to_string(&models)
+        .unwrap_or("{}".into())
+        .replace('<', r"\u003c");
 
     let content = r#"
-    <div class="flex gap-6 h-[calc(100vh-10rem)]">
+    <div class="chat-layout flex gap-6 h-[calc(100vh-10rem)]">
 
       <!-- Sidebar: settings -->
       <div class="w-72 shrink-0 flex flex-col gap-4">
@@ -2536,10 +2693,10 @@ pub async fn render_chat(state: &AppState) -> String {
         <div id="chatMessages" class="flex-1 overflow-y-auto p-6 space-y-4">
           <div class="flex items-start gap-3" id="welcomeMsg">
             <div class="w-7 h-7 rounded-full bg-[#D35400]/20 flex items-center justify-center shrink-0 mt-0.5">
-              <i class="fas fa-robot text-[#D35400] text-[10px]"></i>
+              AI
             </div>
             <div class="glass-card p-4 max-w-prose">
-              <p class="text-sm text-slate-300">Hello! Select a model and start chatting to test the TokenScavenger routing engine. Messages are sent directly through <code class="text-cyan-400">/v1/chat/completions</code>.</p>
+              <p class="text-sm text-slate-300">Select a model and send a test message. Messages are sent directly through <code class="text-cyan-400">/v1/chat/completions</code>.</p>
             </div>
           </div>
         </div>
@@ -2628,7 +2785,7 @@ pub async fn render_chat(state: &AppState) -> String {
         wrap.className = `flex items-start gap-3 ${{isUser ? 'flex-row-reverse' : ''}}`;
         const avatar = document.createElement('div');
         avatar.className = `w-7 h-7 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${{isUser ? 'bg-slate-700' : 'bg-[#D35400]/20'}}`;
-        avatar.innerHTML = isUser ? '<i class="fas fa-user text-slate-300 text-[10px]"></i>' : '<i class="fas fa-robot text-[#D35400] text-[10px]"></i>';
+        avatar.textContent = isUser ? 'You' : 'AI';
         const bubble = document.createElement('div');
         bubble.className = `glass-card p-4 max-w-prose text-sm ${{isUser ? 'bg-slate-800/60 text-white' : 'text-slate-200'}}`;
         if (id) bubble.id = id;

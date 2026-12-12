@@ -22,6 +22,7 @@ struct MetricsRegistry {
     project_requests: BTreeMap<(String, String, String), u64>,
     project_tokens: BTreeMap<(String, String), u64>,
     project_estimated_cost: BTreeMap<String, f64>,
+    extraction_decisions: BTreeMap<&'static str, u64>,
     agent_decisions: BTreeMap<(String, String, String), u64>,
     classifier_outcomes: BTreeMap<String, u64>,
     pin_outcomes: BTreeMap<String, u64>,
@@ -177,6 +178,12 @@ pub fn record_project_usage(
             .project_estimated_cost
             .entry(project_id.into())
             .or_default() += amount_usd;
+    }
+}
+
+pub(crate) fn record_extraction_decision(outcome: &'static str) {
+    if let Ok(mut metrics) = METRICS.lock() {
+        *metrics.extraction_decisions.entry(outcome).or_default() += 1;
     }
 }
 
@@ -453,6 +460,26 @@ pub fn render_metrics() -> String {
     if let Some(metrics) = metrics.as_ref() {
         for (project_id, value) in &metrics.project_estimated_cost {
             writeln!(output, "tokenscavenger_project_estimated_cost_usd_total{{project_id=\"{project_id}\"}} {value}").ok();
+        }
+    }
+
+    writeln!(
+        output,
+        "# HELP tokenscavenger_extraction_decisions_total Local recipe outcomes"
+    )
+    .ok();
+    writeln!(
+        output,
+        "# TYPE tokenscavenger_extraction_decisions_total counter"
+    )
+    .ok();
+    if let Some(metrics) = metrics.as_ref() {
+        for (outcome, value) in &metrics.extraction_decisions {
+            writeln!(
+                output,
+                "tokenscavenger_extraction_decisions_total{{outcome=\"{outcome}\"}} {value}"
+            )
+            .ok();
         }
     }
 
