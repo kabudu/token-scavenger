@@ -205,6 +205,10 @@ async fn test_admin_config_redacts_provider_secrets() {
         .unwrap();
 
     let config = Config {
+        server: ServerConfig {
+            master_api_key: "never_echo_this".into(),
+            ..Default::default()
+        },
         providers: vec![tokenscavenger::config::schema::ProviderConfig {
             id: "groq".into(),
             enabled: true,
@@ -241,6 +245,7 @@ async fn test_admin_config_redacts_provider_secrets() {
         .await
         .unwrap();
     let body_text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(!body_text.contains("never_echo_this"));
     assert!(!body_text.contains("gsk_super_secret_key"));
     assert!(body_text.contains("****"));
 }
@@ -876,6 +881,15 @@ async fn test_config_editor_cannot_change_credentials_without_credential_role() 
         ..Default::default()
     };
     let config = Config {
+        providers: vec![tokenscavenger::config::schema::ProviderConfig {
+            id: "groq".into(),
+            enabled: false,
+            base_url: None,
+            api_key: Some("fixture".into()),
+            free_only: true,
+            discover_models: false,
+            embedding_support: Default::default(),
+        }],
         server: ServerConfig {
             external_identity,
             ..Default::default()
@@ -888,6 +902,107 @@ async fn test_config_editor_cannot_change_credentials_without_credential_role() 
         Default::default(),
         tokio::sync::broadcast::channel(1).0,
     ));
+
+    for (role, payload) in [
+        (
+            "tokenscavenger-editors",
+            json!({"providers":[{"id":"groq","base_url":"http://127.0.0.1:1"}]}),
+        ),
+        (
+            "tokenscavenger-credential-managers",
+            json!({"server":{"master_api_key":"replacement"}}),
+        ),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/config")
+                    .method("PUT")
+                    .header("content-type", "application/json")
+                    .header("x-auth-request-user", "alice")
+                    .header("x-auth-request-groups", role)
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    for (path, method, payload) in [
+        (
+            "/admin/config",
+            "PUT",
+            json!({"routing":{"extraction":{"enabled":false,"routes":{}}}}),
+        ),
+        (
+            "/admin/config",
+            "PUT",
+            json!({"routing":{"approve_extraction":{}}}),
+        ),
+        ("/admin/config/rollback", "POST", json!({"snapshot_id":1})),
+        (
+            "/admin/config",
+            "PUT",
+            json!({"server":{"master_api_key":""}}),
+        ),
+        (
+            "/admin/config",
+            "PUT",
+            json!({"server":{"external_identity":{"enabled":false}}}),
+        ),
+        ("/admin/config", "PUT", json!({"security":{}})),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .method(method)
+                    .header("content-type", "application/json")
+                    .header("x-auth-request-user", "alice")
+                    .header("x-auth-request-groups", "tokenscavenger-editors")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/config")
+                .header("authorization", "Bearer ")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(!response.status().is_success());
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/config")
+                .header("x-auth-request-user", "alice")
+                .header("x-auth-request-groups", "tokenscavenger-editors")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&bytes)
+            .unwrap()
+            .pointer("/routing/extraction")
+            .is_none()
+    );
 
     let rejected = router
         .clone()
@@ -1604,6 +1719,48 @@ async fn test_config_save_creates_snapshot_and_rollback_restores_it() {
         .unwrap();
     assert_eq!(save.status(), StatusCode::OK);
 
+    let sidecar = path.with_extension("overrides.toml");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&sidecar).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    std::fs::remove_file(&sidecar).unwrap();
+    std::fs::create_dir(&sidecar).unwrap();
+    let failed = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/config/rollback")
+                .method("POST")
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"snapshot_id":1}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    std::fs::remove_dir(&sidecar).unwrap();
+    assert!(failed.status().is_server_error());
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/config")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["routing"]["free_first"],
+        false
+    );
     let rollback = router
         .clone()
         .oneshot(
@@ -3782,7 +3939,7 @@ async fn test_project_key_authenticates_v1_and_records_project_usage() {
     .await;
     let (router, state) = build_project_test_router(&base_url, "master-secret").await;
     let api_key =
-        create_project_key(&state, "pubtrackr-prod", vec!["test-model".into()], None).await;
+        create_project_key(&state, "inventory-prod", vec!["test-model".into()], None).await;
 
     let response = router
         .clone()
@@ -3815,7 +3972,7 @@ async fn test_project_key_authenticates_v1_and_records_project_usage() {
     .fetch_one(&state.db)
     .await
     .unwrap();
-    assert_eq!(row.0, "pubtrackr-prod");
+    assert_eq!(row.0, "inventory-prod");
     assert!(row.1.starts_with("tsproj_"));
     assert_eq!(row.2, 12);
     assert_eq!(row.3, 5);

@@ -43,6 +43,103 @@ pub async fn route_chat_request(
     request: NormalizedChatRequest,
     context: crate::router::context::RoutingContext,
 ) -> Result<ChatResponse, ApiError> {
+    route_chat_request_with_extraction(state, request, context, false).await
+}
+
+pub(crate) async fn route_chat_request_with_extraction(
+    state: AppState,
+    request: NormalizedChatRequest,
+    context: crate::router::context::RoutingContext,
+    extraction_eligible: bool,
+) -> Result<ChatResponse, ApiError> {
+    if !extraction_eligible || !context.project.enforce_policy {
+        return route_chat_inference(state, request, context, None).await;
+    }
+    let config = state.config();
+    let bound = config.routing.extraction.enabled
+        && config
+            .routing
+            .extraction
+            .routes
+            .get(&request.model)
+            .is_some_and(|route| route.project_ids.contains(&context.project.project_id));
+    let deadline = bound.then(|| tokio::time::Instant::from_std(context.deadline));
+    if let Some(deadline) = deadline {
+        let started_at = std::time::Instant::now();
+        match tokio::time::timeout_at(
+            deadline,
+            super::extraction::try_chat(&state, &request, &context),
+        )
+        .await
+        {
+            Ok(Ok(Some(response))) => return Ok(response),
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                return Err(
+                    record_extraction_timeout(&state, &request, &context, started_at).await,
+                );
+            }
+        }
+    }
+    route_chat_inference(state, request, context, deadline).await
+}
+
+async fn record_extraction_timeout(
+    state: &AppState,
+    request: &NormalizedChatRequest,
+    context: &crate::router::context::RoutingContext,
+    started_at: std::time::Instant,
+) -> ApiError {
+    record_route_failure(
+        state,
+        RouteFailure {
+            request_id: &context.public_request_id,
+            endpoint_kind: "chat",
+            requested_model: &request.model,
+            selected_provider_id: None,
+            selected_model_id: None,
+            status: "extraction_timeout",
+            http_status: 504,
+            started_at,
+            streaming: false,
+        },
+    )
+    .await;
+    ApiError::AgentRouting {
+        http_status: 504,
+        code: "extraction_timeout",
+        message: "Extraction request exceeded its routing deadline".into(),
+        retry_after: None,
+    }
+}
+
+async fn dispatch_chat(
+    adapter: &dyn crate::providers::traits::ProviderAdapter,
+    context: &ProviderContext,
+    request: NormalizedChatRequest,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<ProviderChatResponse, ProviderError> {
+    let Some(deadline) = deadline else {
+        return adapter.chat_completions(context, request).await;
+    };
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(ProviderError::Timeout);
+    }
+    let mut context = context.clone();
+    context.request_timeout = context.request_timeout.min(remaining);
+    tokio::time::timeout_at(deadline, adapter.chat_completions(&context, request))
+        .await
+        .unwrap_or(Err(ProviderError::Timeout))
+}
+
+async fn route_chat_inference(
+    state: AppState,
+    request: NormalizedChatRequest,
+    context: crate::router::context::RoutingContext,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<ChatResponse, ApiError> {
     let started_at = std::time::Instant::now();
     let request_id = context.public_request_id.clone();
     let config = state.config();
@@ -159,6 +256,10 @@ pub async fn route_chat_request(
     let mut budget_blocked: Option<ApiError> = None;
     let prompt_size_hint = request.prompt_size_hint();
     for attempt in &plan {
+        if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+            break;
+        }
+
         let attempt_started_at = std::time::Instant::now();
         let provider_id = &attempt.provider_id;
         if should_skip_for_context_hint(&state, attempt, prompt_size_hint) {
@@ -313,15 +414,16 @@ pub async fn route_chat_request(
                 continue;
             }
         };
-        match adapter
-            .chat_completions(
-                &ctx,
-                NormalizedChatRequest {
-                    model: attempt.model_id.clone(),
-                    ..request.clone()
-                },
-            )
-            .await
+        match dispatch_chat(
+            adapter.as_ref(),
+            &ctx,
+            NormalizedChatRequest {
+                model: attempt.model_id.clone(),
+                ..request.clone()
+            },
+            deadline,
+        )
+        .await
         {
             Ok(response) => {
                 info!(
@@ -420,12 +522,20 @@ pub async fn route_chat_request(
                 // Use fallback engine to decide next action
                 let decision = should_fallback(&state, &e).await;
                 last_error = Some(e);
+                if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+                    break;
+                }
 
                 match decision {
                     FallbackDecision::Retry { max_attempts } => {
                         // Simple: retry same provider up to N times
                         let mut retries = 0;
                         while retries < max_attempts {
+                            if deadline
+                                .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+                            {
+                                break;
+                            }
                             warn!(provider = %provider_id, retry = retries + 1, "Retrying same provider");
                             crate::observability::record_event(
                                 &state,
@@ -467,15 +577,16 @@ pub async fn route_chat_request(
                                     break;
                                 }
                             };
-                            match adapter
-                                .chat_completions(
-                                    &ctx,
-                                    NormalizedChatRequest {
-                                        model: attempt.model_id.clone(),
-                                        ..request.clone()
-                                    },
-                                )
-                                .await
+                            match dispatch_chat(
+                                adapter.as_ref(),
+                                &ctx,
+                                NormalizedChatRequest {
+                                    model: attempt.model_id.clone(),
+                                    ..request.clone()
+                                },
+                                deadline,
+                            )
+                            .await
                             {
                                 Ok(response) => {
                                     info!(provider = %provider_id, "Retry succeeded");
@@ -580,7 +691,13 @@ pub async fn route_chat_request(
                             },
                         )
                         .await;
-                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        let delay = std::time::Duration::from_millis(delay_ms);
+                        if let Some(deadline) = deadline {
+                            if tokio::time::Instant::now() + delay >= deadline {
+                                continue;
+                            }
+                        }
+                        tokio::time::sleep(delay).await;
                         let delay_hold = match begin_inference_hold(
                             &state,
                             adaptive,
@@ -604,15 +721,16 @@ pub async fn route_chat_request(
                                 continue;
                             }
                         };
-                        match adapter
-                            .chat_completions(
-                                &ctx,
-                                NormalizedChatRequest {
-                                    model: attempt.model_id.clone(),
-                                    ..request.clone()
-                                },
-                            )
-                            .await
+                        match dispatch_chat(
+                            adapter.as_ref(),
+                            &ctx,
+                            NormalizedChatRequest {
+                                model: attempt.model_id.clone(),
+                                ..request.clone()
+                            },
+                            deadline,
+                        )
+                        .await
                         {
                             Ok(response) => {
                                 info!(provider = %provider_id, "Retry after delay succeeded");
@@ -737,6 +855,10 @@ pub async fn route_chat_request(
                 }
             }
         }
+    }
+
+    if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+        return Err(record_extraction_timeout(&state, &request, &context, started_at).await);
     }
 
     // All providers exhausted

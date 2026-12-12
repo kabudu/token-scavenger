@@ -94,7 +94,7 @@ This roadmap is intentionally focused on six high-value enhancements. Each one p
 
 **What good looks like for an MVP:**
 
-- [x] Named projects such as `pubtrackr-prod`, `staging`, `local-dev`, or `team-research`.
+- [x] Named projects such as `inventory-prod`, `staging`, `local-dev`, or `team-research`.
 - [x] Generated OpenAI-compatible bearer keys that are shown once, stored only as hashes, and revocable without rotating the instance admin key.
 - [x] Per-project enablement, allowed model groups, paid-fallback permission, request limits, token limits, and estimated cost budgets.
 - [x] Usage, request traces, route-plan explanations, and audit entries tagged with `project_id`.

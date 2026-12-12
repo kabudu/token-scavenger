@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 /// Configurable mock provider state.
 #[derive(Clone, Default)]
 pub struct MockProviderState {
+    pub extract_labels: bool,
     pub delay_ms: u64,
     pub status_code: u16,
     pub embeddings_status_code: u16,
@@ -128,6 +129,21 @@ async fn chat_handler(
         };
         Sse::new(stream).into_response()
     } else {
+        let content = if state.extract_labels {
+            let input = body["messages"][1]["content"].as_str().unwrap_or_default();
+            let mut fields = serde_json::Map::new();
+            for line in input.lines().skip(1) {
+                if let Some((key, value)) = line.split_once(": ") {
+                    fields.insert(
+                        key.to_lowercase(),
+                        serde_json::json!(if value == "disagree" { "other" } else { value }),
+                    );
+                }
+            }
+            serde_json::Value::Object(fields).to_string()
+        } else {
+            "Mock response".to_owned()
+        };
         (
             StatusCode::OK,
             Json(serde_json::json!({
@@ -137,7 +153,7 @@ async fn chat_handler(
                 "model": "test-model",
                 "choices": [{
                     "index": 0,
-                    "message": {"role": "assistant", "content": "Mock response"},
+                    "message": {"role": "assistant", "content": content},
                     "finish_reason": "stop"
                 }],
                 "usage": {

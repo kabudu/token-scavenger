@@ -1,0 +1,249 @@
+<style>
+#recipes {max-width:1100px;display:flex;flex-direction:column;gap:20px;font-size:14px;overflow-wrap:anywhere}
+#recipes [hidden]{display:none}
+#recipes section {padding:22px;min-width:0}
+#recipes h2 {font-weight:700;font-size:17px;margin-bottom:8px}
+#recipes p,#recipes small {color:#a8b7ce;line-height:1.6}
+#recipes form,.recipe-row {display:flex;gap:16px;align-items:end;flex-wrap:wrap;margin-top:18px}
+#recipes label,.recipe-row>div {flex:1 1 175px;min-width:0}
+#recipes select {width:100%;display:block;margin-top:6px;background:#101d33}
+#recipes select,#recipes button {min-height:42px}
+#recipes button:disabled {opacity:.5;cursor:default}
+#recipes :focus-visible {outline:2px solid #67e8f9;outline-offset:3px}
+.recipe-row {border-top:1px solid #233148;padding-top:16px;align-items:center}
+.recipe-row strong,.recipe-row small {display:block}
+#recipes progress {width:100%;accent-color:#34d399;height:8px}
+#recipes pre {white-space:pre-wrap;overflow-wrap:anywhere;background:#030b1b;padding:12px;margin:8px 0 16px;border-radius:6px;color:#a5f3fc;unicode-bidi:plaintext}
+#recipes .secondary {color:#cbd5e1;background:#18263d}
+#recipes a {text-decoration:underline}
+#recipes [role=alert] {color:#fda4af}
+#recipes.reviewing section:not(#review) {display:none}
+#review {scroll-margin-top:85px}
+#review h3 {margin-top:16px;font-weight:600}
+#review pre {font-size:13px;line-height:1.7}
+#recipes button:disabled {transition:none}
+#recipes #setup {margin-top:12px}
+#recipes .recipe-row button {text-transform:none;font-size:14px;letter-spacing:0}
+#recipes progress {appearance:none;height:6px;border-radius:6px;overflow:hidden;background:#233148}
+#recipes progress::-webkit-progress-bar {background:#233148}
+#recipes progress::-webkit-progress-value {background:#34d399}
+#recipes [hidden] {display:none!important}
+@media(max-width:600px){
+    #recipes section{padding:16px}
+    #recipes button,#recipes label,.recipe-row>div{flex:1 1 100%}
+    #recipes form,.recipe-row{gap:12px}
+    #review{scroll-margin-top:122px}
+}
+</style>
+<div id="recipes">
+<section class="glass-card" id="new-recipe" hidden>
+<h2>Learn from live traffic</h2>
+<p>Choose a dedicated group that returns JSON objects. For 30 minutes, matching requests and replies can be sampled in memory. The model handles every request until you approve a recipe.</p>
+<form id="opt-in">
+<label>Project<select id="scope" required></select></label>
+<label>Model group<select id="group" required></select></label>
+<button class="btn" id="start-learning" disabled>Start learning</button>
+</form>
+<p id="setup" hidden>Choose an enabled <a href="/ui/projects">project</a> with an available <a href="/ui/config">model group</a>.</p>
+</section>
+<div id="recipe-error" role="alert" hidden></div>
+<section class="glass-card">
+<h2>Learning sessions</h2>
+<div id="sessions" aria-live="polite">Loading sessions…</div>
+</section>
+<section class="glass-card" id="review" hidden>
+<h2 tabindex="-1" id="review-title">Review recipe</h2>
+<p id="binding"></p>
+<h3 class="mt-4">Exact system prompt</h3><pre id="instruction"></pre>
+<h3>Document lines in order</h3><pre id="rules"></pre>
+<p>Check the field boundaries and validators. Model agreement can include mistakes. Approval saves the prompt and fixed text in configuration and enables local extraction immediately.</p>
+<div class="recipe-row">
+<button class="btn" id="approve">Approve recipe</button>
+<button class="btn secondary" id="close-review">Close review</button>
+</div>
+</section>
+<section class="glass-card" id="saved" hidden><h2>Approved recipes</h2><div id="approved">Loading recipes…</div></section>
+</div>
+<script>
+(() => {
+    const byId = id => document.getElementById(id);
+    const project = byId('scope'), group = byId('group');
+    const review = byId('review'), error = byId('recipe-error');
+    let projects = [], groups = [], overview, candidate, busy = false, polling = false;
+    let generation = 0;
+    async function request(path, body, method = 'POST') {
+        const response = await fetch(path, {
+            method, headers: {'Content-Type':'application/json'}, body:JSON.stringify(body),
+            cache:'no-store', signal:AbortSignal.timeout(12000)
+        });
+        if ([401,403].includes(response.status)) throw Error('Sign in as an administrator to manage extraction.');
+        if (!response.ok) throw Error('Unable to complete this action. Check the project, group and current session, then retry.');
+        return response.json();
+    }
+    const learn = (action, data = {}) => request('/admin/extraction/learning', {action, ...data});
+    function element(tag, text, className = '') {
+        const node = document.createElement(tag);
+        node.textContent = text;
+        node.className = className;
+        return node;
+    }
+    function options(select, items) {
+        if (!items.length) {
+            select.replaceChildren(new Option('None available',''));
+            return;
+        }
+        const previous = select.value;
+        select.replaceChildren(...items.map(([id,label]) => new Option(label,id)));
+        if (items.some(([id]) => id === previous)) select.value = previous;
+    }
+    function chooseGroup() {
+
+        const reserved = new Set([...overview.sessions,...overview.approved].map(item => item.group));
+        const eligible = groups.filter(g => g.enabled && !reserved.has(g.name) && !overview.profiles.includes(g.name));
+        const allowed = (p,g) => !p.allowed_model_groups.length || p.allowed_model_groups.includes(g.name);
+        const scopes = projects.filter(p => eligible.some(g => allowed(p,g)));
+        options(project, scopes.map(p => [p.project_id,p.display_name === p.project_id ? p.project_id : p.display_name+' ('+p.project_id+')']));
+        const scope = scopes.find(p => p.project_id === project.value);
+        const available = eligible.filter(g => scope && allowed(scope,g));
+        options(group, available.map(g => [g.name,g.name]));
+        byId('new-recipe').hidden = !scope && reserved.size > 0;
+        byId('opt-in').hidden = !scope;
+        byId('setup').hidden = !!group.value;
+        byId('start-learning').disabled = busy || !group.value;
+    }
+    function closeReview() {
+        const previous = candidate?.session;
+        byId('recipes').classList.remove('reviewing');
+        candidate = null;
+        review.hidden = true;
+        if (previous) Array.from(byId('sessions').querySelectorAll('button'))
+            .find(b => b.dataset.recipeAction === previous+'-review')?.focus();
+        for (const id of ['rules','instruction','binding']) byId(id).textContent = '';
+    }
+    function meter(label, count, total) {
+        const box = element('div','');
+        const progress = document.createElement('progress');
+        progress.max = total;
+        progress.value = count;
+        progress.setAttribute('aria-label',label);
+        box.append(element('small',label+' · '+count+' / '+total),progress);
+        return box;
+    }
+    function sessionRow(s) {
+        const row = element('div','','recipe-row');
+        const title = element('div','');
+        title.append(element('strong',s.group),element('small',s.project+' · '+s.status+' · '+Math.ceil(s.seconds/60)+' min left'));
+        row.append(title);
+        if (s.status === 'rejected') row.append(element('div','Examples conflicted or did not fit one template. Discard this session to restart.'));
+        else row.append(meter('Training inputs',s.training,s.target),meter('Model agreements',s.verified,s.required));
+        if (s.status === 'ready') {
+            const open = element('button','Review recipe','btn');
+            open.dataset.recipeAction = s.session+"-review";
+            open.onclick = () => act(async () => {
+                const report = await learn('status',{group:s.group});
+                if (!report.approval || report.session !== s.session) throw Error('Session changed. Refresh and review again.');
+                candidate = report;
+                byId('binding').textContent = report.project+' / '+report.group+' · '+report.verified+' verified model agreements';
+                byId('instruction').textContent = report.template.instruction;
+                byId('rules').textContent = report.template.lines.map(line => line.op === 'exact'
+                    ? 'Match '+JSON.stringify(line.text)
+                    : 'Capture '+line.field+' ('+line.validator+') after '+JSON.stringify(line.prefix)+(line.suffix ? ' before '+JSON.stringify(line.suffix) : ' to end of line')).join('\n');
+                byId('recipes').classList.add('reviewing');
+                review.hidden = false;
+                byId('review-title').focus({preventScroll:true});
+                review.scrollIntoView({block:'start'});
+            });
+            row.append(open);
+        }
+        const cancel = element('button',s.status === 'rejected' ? 'Discard' : 'Cancel session','btn secondary');
+        cancel.dataset.recipeAction = s.session+"-cancel";
+        cancel.onclick = () => act(() => learn('cancel',{group:s.group,session:s.session}));
+        row.append(cancel);
+        return row;
+    }
+    function render(next) {
+        if (candidate && !next.sessions.some(s => s.session === candidate.session && s.status === 'ready')) closeReview();
+        if (!overview || JSON.stringify(next) !== JSON.stringify(overview)) {
+            const focused = document.activeElement.dataset.recipeAction;
+            overview = next;
+            const sessions = byId('sessions'), approved = byId('approved');
+            sessions.replaceChildren(...next.sessions.map(sessionRow));
+            if (!next.sessions.length) sessions.append(element('p','No sessions in progress.'));
+            approved.replaceChildren();
+            byId('saved').hidden = !next.approved.length;
+            sessions.parentElement.hidden = !next.sessions.length && next.approved.length > 0;
+            byId('new-recipe').style.order = next.sessions.length || next.approved.length ? '1' : '0';
+            for (const item of next.approved) {
+                const row = element('div','','recipe-row');
+                row.append(element('strong',item.group),element('div',item.projects.join(', ')),
+                    element('small',(item.enabled ? 'Active' : 'Disabled')+' · '+item.revision.slice(0,12)));
+                approved.append(row);
+            }
+
+            chooseGroup();
+            if (focused) {
+                Array.from(sessions.querySelectorAll('button')).find(b => b.dataset.recipeAction === focused)?.focus({preventScroll:true});
+            }
+        }
+    }
+    function showError(e) {
+        closeReview();
+        error.hidden = false;
+        error.textContent = e.message;
+    }
+    async function refresh() {
+        if (busy || polling || document.hidden) return;
+        const current = generation;
+        polling = true;
+        try {
+            const next = await learn('overview');
+            if (current === generation) render(next);
+        } catch(e) {
+            if (current === generation) showError(e);
+        } finally { polling = false; }
+    }
+    async function act(action) {
+        if (busy) return;
+        busy = true;
+        generation++;
+        error.hidden = true;
+        const controls = document.querySelectorAll('#recipes button,#recipes select');
+        controls.forEach(control => control.disabled = true);
+        try { await action(); }
+        catch(e) { showError(e); }
+        finally {
+            busy = false;
+            controls.forEach(control => control.disabled = false);
+            if (overview) chooseGroup();
+            await refresh();
+        }
+    }
+    project.onchange = chooseGroup;
+    byId('opt-in').onsubmit = event => {
+        event.preventDefault();
+        act(() => learn('start',{project:project.value,group:group.value}));
+    };
+    byId('close-review').onclick = closeReview;
+    byId('approve').onclick = () => act(async () => {
+        await request('/admin/config',candidate.approval,'PUT');
+        closeReview();
+    });
+    async function load() {
+        try {
+            const initial = await learn('overview');
+            const [data,models] = await Promise.all(['/admin/projects','/admin/model-groups'].map(path => request(path,undefined,'GET')));
+            projects = data.projects.filter(p => p.enabled);
+            groups = models;
+
+            render(initial);
+            setInterval(refresh,4000);
+            document.addEventListener('visibilitychange',refresh);
+        } catch(e) {
+            showError(e);
+            byId('sessions').parentElement.hidden = true;
+            error.append(' Reload to retry.');
+        }
+    }
+    load();
+})();
+</script>

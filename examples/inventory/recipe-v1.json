@@ -1,0 +1,9 @@
+{
+  "version": 1, "instruction":"Extract item, units and due as JSON strings.",
+  "lines": [
+    {"op": "exact", "text": "Warehouse Alert v1"},
+    {"op": "capture", "field": "item", "prefix": "Item: "},
+    {"op": "capture", "field": "units","validator":"digits", "prefix": "Units: "},
+    {"op": "capture", "field": "due","validator":"date", "prefix": "Due: "}
+  ]
+}

@@ -1,0 +1,4 @@
+[
+  {"input":"Boarding pass\nFlight: KL301\nSeat: 9B","expected":{"flight":"KL301","seat":"9B"}},
+  {"input":"Boarding pass\nFlight: KL301","expected":null}
+]

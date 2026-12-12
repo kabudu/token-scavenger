@@ -9,9 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added opt-in extraction learning from live JSON chat traffic, offline compilation, dashboard monitoring and single administrator approval, model fallback and decision traces.
+
 ### Changed
 
+- Redesigned the operator UI with responsive tables, local charts, searchable audit history and filterable live logs.
+
 ### Fixed
+
+- Restricted recipe configuration and rollback permissions, masked the master key in configuration responses and rejected empty master credentials in external identity mode.
+- Escaped provider, pricing and group values in the admin UI. Runtime overrides now use atomic replacement with private file permissions on Unix.
 
 ## [0.8.0] - 2026-10-10
 

@@ -46,6 +46,19 @@ pub async fn chat_completions(
     request_id_source: Option<Extension<crate::api::middleware::RequestIdSource>>,
     axum::Json(req): axum::Json<crate::api::openai::chat::ChatRequest>,
 ) -> Result<axum::response::Response, ApiError> {
+    let config = state.config();
+    let extraction_eligible = config.routing.extraction.enabled
+        && config.routing.extraction.routes.contains_key(&req.model)
+        && crate::router::extraction::wire_eligible(&req);
+    let observation = auth
+        .as_ref()
+        .and_then(|Extension(ctx)| ctx.project.as_ref())
+        .filter(|project| {
+            project.enforce_policy
+                && !config.routing.extraction.routes.contains_key(&req.model)
+                && !config.routing.agent.profiles.contains_key(&req.model)
+        })
+        .and_then(|project| state.learning.capture(&req, &project.project_id));
     let normalized = crate::api::openai::chat::NormalizedChatRequest::from_request(req);
     let auth_ctx = auth.as_ref().map(|Extension(ctx)| ctx);
     let project = auth_ctx
@@ -55,7 +68,7 @@ pub async fn chat_completions(
         &headers,
         project,
         auth_ctx.is_some(),
-        std::time::Duration::from_millis(state.config().server.request_timeout_ms),
+        std::time::Duration::from_millis(config.server.request_timeout_ms),
     )?;
     context.public_request_id = claim_request_id(
         &state,
@@ -68,6 +81,7 @@ pub async fn chat_completions(
     )
     .await?;
     let response_request_id = context.public_request_id.clone();
+    let cleanup = RequestProjectCleanup::new(state.clone(), response_request_id.clone());
 
     let mut response = if normalized.stream {
         let stream = match crate::api::openai::stream::create_chat_stream(
@@ -83,7 +97,6 @@ pub async fn chat_completions(
                 return Ok(api_error_with_request_id(error, &response_request_id));
             }
         };
-        let cleanup = RequestProjectCleanup::new(state.clone(), response_request_id.clone());
         let guarded = async_stream::stream! {
             let _cleanup = cleanup;
             futures::pin_mut!(stream);
@@ -93,17 +106,24 @@ pub async fn chat_completions(
         };
         Sse::new(guarded).into_response()
     } else {
-        let response =
-            match crate::router::engine::route_chat_request(state.clone(), normalized, context)
-                .await
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    crate::projects::remove_request_project(&state, &response_request_id);
-                    return Ok(api_error_with_request_id(error, &response_request_id));
-                }
-            };
+        let response = match crate::router::engine::route_chat_request_with_extraction(
+            state.clone(),
+            normalized,
+            context,
+            extraction_eligible,
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                crate::projects::remove_request_project(&state, &response_request_id);
+                return Ok(api_error_with_request_id(error, &response_request_id));
+            }
+        };
         crate::projects::remove_request_project(&state, &response_request_id);
+        if let Some(sample) = observation {
+            state.learning.observe(sample, &response);
+        }
         Json(response).into_response()
     };
     if let Ok(value) = HeaderValue::from_str(&response_request_id) {
@@ -245,6 +265,13 @@ pub async fn ui_static(
         "" | "index.html" => crate::ui::routes::render_dashboard(&state).await,
         "providers" => crate::ui::routes::render_providers(&state).await,
         "models" => crate::ui::routes::render_models(&state).await,
+        "extraction" => crate::ui::routes::render_shell(
+            "Extraction",
+            "extraction",
+            include_str!("../ui/extraction.html"),
+            "",
+            &state,
+        ),
         "routing" => crate::ui::routes::render_routing(&state).await,
         "usage" => crate::ui::routes::render_usage(&state).await,
         "projects" => crate::ui::routes::render_projects(&state).await,
@@ -337,6 +364,8 @@ pub async fn admin_session(
     State(state): State<AppState>,
     axum::Json(body): axum::Json<serde_json::Value>,
 ) -> Result<axum::response::Response, ApiError> {
+    // Serialize issuance with revocation on credential rotation.
+    let _write = state.config_write.lock().await;
     let config = state.config();
     if config.server.master_api_key.is_empty() || !config.server.ui_session_auth {
         return Err(ApiError::InvalidRequest(
@@ -366,10 +395,16 @@ pub async fn admin_session(
 }
 
 pub async fn admin_config(
+    auth: Option<Extension<crate::api::auth::AuthContext>>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let config = state.config();
-    let value = serde_json::to_value(&*config).unwrap_or_default();
+    let mut value = serde_json::to_value(&*config).unwrap_or_default();
+    if !auth.is_some_and(|Extension(ctx)| ctx.role == crate::api::auth::AdminRole::Admin) {
+        if let Some(routing) = value["routing"].as_object_mut() {
+            routing.remove("extraction");
+        }
+    }
     Ok(Json(crate::util::redact::redact_json_value(value)))
 }
 
@@ -688,6 +723,8 @@ pub struct RoutePreviewRequest {
     phase: Option<String>,
     #[serde(default)]
     simulated_tier: Option<String>,
+    #[serde(default)]
+    extraction_input: Option<String>,
 }
 
 /// POST /admin/route-plan/preview: side-effect-free plan for representative messages.
@@ -717,7 +754,12 @@ pub async fn admin_route_plan_preview(
         presence_penalty: None,
         frequency_penalty: None,
         user: None,
-        response_format: None,
+        response_format: body.extraction_input.as_ref().map(|_| {
+            crate::api::openai::chat::ResponseFormat {
+                format_type: "json_object".into(),
+                json_schema: None,
+            }
+        }),
         tools: None,
         tool_choice: None,
     };
@@ -765,12 +807,40 @@ pub async fn admin_route_plan_preview(
             })
         })
         .collect::<Vec<_>>();
+    let extraction = if let Some(input) = body.extraction_input.as_deref() {
+        let cfg = state.config();
+        let route = if cfg.routing.extraction.enabled
+            && !cfg.routing.agent.profiles.contains_key(&body.model)
+            && crate::router::model_groups::resolve_model_group_targets(&state, &body.model)
+                .await
+                .is_some()
+        {
+            cfg.routing.extraction.routes.get(&body.model)
+        } else {
+            None
+        };
+        Some(match route {
+            Some(route) => {
+                let result = route.recipe.evaluate(input);
+                serde_json::json!({
+                    "mode": "recipe_only",
+                    "revision": route.recipe.revision(),
+                    "outcome": if result.is_ok() { "hit" } else { "abstention" },
+                    "reason": result.err().map(crate::router::extraction::Abstention::as_str),
+                })
+            }
+            None => serde_json::json!({"mode": "recipe_only", "outcome": "bypass"}),
+        })
+    } else {
+        None
+    };
     Ok(Json(serde_json::json!({
         "requested_model": body.model,
         "resolved_model": prepared.resolved_models.join(", "),
         "endpoint": "chat",
         "attempts": attempts,
         "decision": prepared.decision.as_ref().map(crate::router::planner::decision_json),
+        "extraction": extraction,
     })))
 }
 
@@ -945,13 +1015,170 @@ pub async fn admin_provider_test(
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LearningAction {
+    Overview,
+    Start {
+        group: String,
+        project: String,
+    },
+    Status {
+        group: String,
+    },
+    Cancel {
+        group: String,
+        session: Option<String>,
+    },
+}
+
+async fn check_learning_scope(
+    state: &AppState,
+    group: &str,
+    project: &str,
+) -> Result<(), ApiError> {
+    use crate::config::validation::valid_extraction_id;
+    if !valid_extraction_id(group)
+        || !valid_extraction_id(project)
+        || !crate::projects::load_project_policy(&state.db, project)
+            .await?
+            .is_some_and(|policy| {
+                policy.enabled
+                    && (policy.allowed_model_groups.is_empty()
+                        || policy.allowed_model_groups.iter().any(|name| name == group))
+            })
+        || crate::router::model_groups::resolve_model_group_targets(state, group)
+            .await
+            .is_none()
+    {
+        return Err(ApiError::InvalidRequest(
+            "Expected an enabled project with access to the model group".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn learning(
+    State(state): State<AppState>,
+    auth: Option<Extension<crate::api::auth::AuthContext>>,
+    Json(action): Json<LearningAction>,
+) -> Result<axum::response::Response, ApiError> {
+    if !auth.is_some_and(|Extension(ctx)| ctx.role == crate::api::auth::AdminRole::Admin) {
+        return Err(ApiError::Forbidden);
+    }
+    let _write = match &action {
+        LearningAction::Overview | LearningAction::Status { .. } => None,
+        _ => Some(state.config_write.lock().await),
+    };
+    let group = match action {
+        LearningAction::Overview => {
+            let config = state.config();
+            let extraction = &config.routing.extraction;
+            let approved:Vec<_>=extraction.routes.iter().map(|(group,route)|serde_json::json!({
+                "group":group,"projects":route.project_ids,"enabled":extraction.enabled,"revision":route.recipe.revision()
+            })).collect();
+            return Ok((
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(serde_json::json!({
+                    "sessions":state.learning.overview(),"approved":approved,
+                    "profiles":config.routing.agent.profiles.keys().collect::<Vec<_>>()
+                })),
+            )
+                .into_response());
+        }
+        LearningAction::Start { group, project } => {
+            let config = state.config();
+            let extraction = &config.routing.extraction;
+            check_learning_scope(&state, &group, &project).await?;
+            if extraction.routes.contains_key(&group)
+                || extraction.routes.len() >= 16
+                || (!extraction.enabled && !extraction.routes.is_empty())
+                || config.routing.agent.profiles.contains_key(&group)
+            {
+                return Err(ApiError::InvalidRequest(
+                    "Expected an enabled project and unbound ordinary model group".into(),
+                ));
+            }
+            state
+                .learning
+                .start(group.clone(), project)
+                .map_err(|e| ApiError::InvalidRequest(e.into()))?;
+            group
+        }
+        LearningAction::Cancel { group, session } => {
+            if session.is_some_and(|id| state.learning.status(&group)["session"] != id) {
+                return Err(ApiError::InvalidRequest("Learning session changed".into()));
+            }
+            state.learning.cancel(&group);
+            group
+        }
+        LearningAction::Status { group } => group,
+    };
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(state.learning.status(&group)),
+    )
+        .into_response())
+}
+
 /// PUT /admin/config — save operator config changes (hot-reloads without restart)
 pub async fn admin_config_save(
     State(state): State<AppState>,
     auth: Option<Extension<crate::api::auth::AuthContext>>,
     axum::Json(body): axum::Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    // Serialize read-modify-write updates, including concurrent workflow approvals.
+    let _write = state.config_write.lock().await;
     let auth_context = auth.map(|Extension(context)| context);
+    let admin = auth_context
+        .as_ref()
+        .is_some_and(|ctx| ctx.role == crate::api::auth::AdminRole::Admin);
+    if !admin
+        && ["extraction", "approve_extraction", "approve_learning"]
+            .iter()
+            .any(|key| body["routing"].get(key).is_some())
+    {
+        return Err(ApiError::Forbidden);
+    }
+    if !admin
+        && auth_context.is_some()
+        && let Some(server) = body["server"].as_object()
+    {
+        let current = serde_json::to_value(&state.config().server)
+            .map_err(|_| ApiError::InternalError("Invalid server configuration".into()))?;
+        for key in [
+            "external_identity",
+            "ui_session_auth",
+            "allow_query_api_keys",
+            "allowed_cors_origins",
+        ] {
+            if server.get(key).is_some_and(|value| value != &current[key]) {
+                return Err(ApiError::Forbidden);
+            }
+        }
+    }
+    if !admin && auth_context.is_some() {
+        // A changed endpoint receives the provider's stored credentials on the next call.
+        let current = state.config();
+        if body["server"]["master_api_key"]
+            .as_str()
+            .is_some_and(|key| !crate::util::redact::is_redacted_secret(key))
+            || body["providers"].as_array().is_some_and(|updates| {
+                updates.iter().any(|update| {
+                    let Some(id) = update["id"].as_str() else {
+                        return false;
+                    };
+                    let existing = current.providers.iter().find(|provider| provider.id == id);
+                    update["base_url"].as_str().is_some_and(|url| {
+                        !url.is_empty() && existing.and_then(|p| p.base_url.as_deref()) != Some(url)
+                    }) || (update["remove"] == true
+                        && existing.is_some_and(|p| p.api_key.is_some()))
+                })
+            })
+        {
+            return Err(ApiError::Forbidden);
+        }
+    }
     if config_update_changes_credentials(&body)
         && !auth_context
             .as_ref()
@@ -972,7 +1199,11 @@ pub async fn admin_config_save(
             config.server.bind = bind.to_string();
             changed = true;
         }
-        if let Some(key) = server.get("master_api_key").and_then(|v| v.as_str()) {
+        if let Some(key) = server
+            .get("master_api_key")
+            .and_then(|v| v.as_str())
+            .filter(|key| !crate::util::redact::is_redacted_secret(key))
+        {
             config.server.master_api_key = key.to_string();
             changed = true;
         }
@@ -1020,6 +1251,12 @@ pub async fn admin_config_save(
 
     // --- Security, retention, and update settings ---
     if let Some(security) = body.get("security") {
+        if !admin
+            && auth_context.is_some()
+            && serde_json::to_value(&config.security).as_ref().ok() != Some(security)
+        {
+            return Err(ApiError::Forbidden);
+        }
         config.security = serde_json::from_value(security.clone()).map_err(|error| {
             ApiError::InvalidRequest(format!("Invalid security config: {error}"))
         })?;
@@ -1070,6 +1307,66 @@ pub async fn admin_config_save(
                     ApiError::InvalidRequest(format!(
                         "Invalid routing.model_group_objectives: {error}"
                     ))
+                })?;
+            changed = true;
+        }
+        let learned = if let Some(binding) = routing.get("approve_learning") {
+            let invalid =
+                || ApiError::InvalidRequest("Invalid or expired learning approval".into());
+            if routing.as_object().is_none_or(|o| o.len() != 1)
+                || body.as_object().is_none_or(|o| o.len() != 1)
+            {
+                return Err(invalid());
+            }
+            let group = binding["group"].as_str().ok_or_else(invalid)?;
+            let id = binding["id"].as_str().ok_or_else(invalid)?;
+            let approval = state.learning.approval(group, id).ok_or_else(invalid)?;
+            check_learning_scope(
+                &state,
+                group,
+                approval["project"].as_str().ok_or_else(invalid)?,
+            )
+            .await?;
+            Some(approval)
+        } else {
+            None
+        };
+        if let Some(approval) = learned
+            .as_ref()
+            .or_else(|| routing.get("approve_extraction"))
+        {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Approval {
+                group: String,
+                project: String,
+                recipe: crate::router::extraction::ReviewedRecipe,
+            }
+            let approval: Approval = serde_json::from_value(approval.clone())
+                .map_err(|_| ApiError::InvalidRequest("Invalid extraction approval".into()))?;
+            let extraction = &mut config.routing.extraction;
+            if routing.get("extraction").is_some()
+                || extraction.routes.contains_key(&approval.group)
+                || (!extraction.enabled && !extraction.routes.is_empty())
+            {
+                return Err(ApiError::InvalidRequest(
+                    "Conflicting or disabled extraction routes".into(),
+                ));
+            }
+            extraction.enabled = true;
+            extraction.routes.insert(
+                approval.group,
+                crate::config::schema::ExtractionRouteConfig {
+                    project_ids: vec![approval.project],
+                    recipe: approval.recipe,
+                },
+            );
+            changed = true;
+        }
+        if let Some(extraction) = routing.get("extraction") {
+            config.routing.extraction =
+                serde_json::from_value(extraction.clone()).map_err(|_| {
+                    ApiError::InvalidRequest("Invalid routing.extraction configuration".into())
                 })?;
             changed = true;
         }
@@ -1387,7 +1684,7 @@ pub async fn admin_config_save(
             .bind(audit_actor(auth_context.as_ref()))
             .bind("config_update_rejected")
             .bind("config")
-            .bind(serde_json::to_string(&before_config).unwrap_or_default())
+            .bind(Option::<String>::None)
             .bind(serde_json::json!({"errors": validation.errors}).to_string())
             .execute(&state.db)
             .await;
@@ -1396,8 +1693,11 @@ pub async fn admin_config_save(
             ));
         }
 
-        let snapshot_json = serde_json::to_string(&before_config).unwrap_or_default();
-        let _ = sqlx::query(
+        let stored = crate::util::credentials::encrypted_for_storage(&before_config)
+            .map_err(|_| ApiError::InternalError("Cannot protect snapshot credentials".into()))?;
+        let snapshot_json = serde_json::to_string(&stored)
+            .map_err(|_| ApiError::InternalError("Cannot serialize snapshot".into()))?;
+        sqlx::query(
             "INSERT INTO config_snapshots (version, created_by, source, config_json) VALUES (?, ?, ?, ?)",
         )
         .bind(&before_config.version)
@@ -1405,10 +1705,27 @@ pub async fn admin_config_save(
         .bind("admin_config_save")
         .bind(snapshot_json)
         .execute(&state.db)
-        .await;
+        .await.map_err(|_| ApiError::InternalError("Cannot store rollback snapshot".into()))?;
+
+        // Persist runtime overrides to disk
+        crate::config::overrides::save_runtime_overrides(config_path, &config)
+            .map_err(|error| ApiError::InternalError(error.to_string()))?;
 
         // Apply the new config to runtime
         let config = std::sync::Arc::new(config);
+        if config.routing.extraction.enabled != before_config.routing.extraction.enabled
+            && !config.routing.extraction.enabled
+        {
+            state.learning.clear();
+        }
+        for group in config.routing.extraction.routes.keys() {
+            state.learning.cancel(group);
+        }
+        if config.server.master_api_key != before_config.server.master_api_key
+            || !config.server.ui_session_auth
+        {
+            state.ui_sessions.clear();
+        }
         state.runtime_config.store(config.clone());
         let _ = state.config_watch_tx.send(config.clone());
 
@@ -1423,10 +1740,6 @@ pub async fn admin_config_save(
         if providers_changed {
             crate::discovery::refresh::refresh_all(&state).await;
         }
-
-        // Persist runtime overrides to disk
-        crate::config::overrides::save_runtime_overrides(config_path, &config)
-            .map_err(|error| ApiError::InternalError(error.to_string()))?;
 
         // Record audit entry
         let _ = sqlx::query(
@@ -1455,7 +1768,7 @@ fn config_update_changes_credentials(body: &serde_json::Value) -> bool {
         .get("server")
         .and_then(|server| server.get("master_api_key"))
         .and_then(|value| value.as_str())
-        .map(|value| !value.is_empty() && !crate::util::redact::is_redacted_secret(value))
+        .map(|value| !crate::util::redact::is_redacted_secret(value))
         .unwrap_or(false);
     if server_key_changes {
         return true;
@@ -1478,9 +1791,18 @@ fn config_update_changes_credentials(body: &serde_json::Value) -> bool {
 }
 
 pub async fn admin_config_rollback(
+    auth: Option<Extension<crate::api::auth::AuthContext>>,
     State(state): State<AppState>,
     axum::Json(body): axum::Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    // Serialize read-modify-write updates, including concurrent workflow approvals.
+    let _write = state.config_write.lock().await;
+    if auth
+        .as_ref()
+        .is_some_and(|Extension(ctx)| ctx.role != crate::api::auth::AdminRole::Admin)
+    {
+        return Err(ApiError::Forbidden);
+    }
     let snapshot_id = body
         .get("snapshot_id")
         .and_then(|v| v.as_i64())
@@ -1494,8 +1816,10 @@ pub async fn admin_config_rollback(
             .map_err(|e| ApiError::InternalError(e.to_string()))?
             .ok_or_else(|| ApiError::InvalidRequest(format!("snapshot {snapshot_id} not found")))?;
 
-    let config: crate::config::schema::Config = serde_json::from_str(&row.0)
+    let mut config: crate::config::schema::Config = serde_json::from_str(&row.0)
         .map_err(|e| ApiError::InvalidRequest(format!("snapshot is invalid: {e}")))?;
+    crate::util::credentials::decrypt_config(&mut config)
+        .map_err(|_| ApiError::InternalError("Cannot decrypt snapshot".into()))?;
     let validation = crate::config::validation::validate_config(&config);
     if !validation.errors.is_empty() {
         return Err(ApiError::InvalidRequest(
@@ -1503,19 +1827,31 @@ pub async fn admin_config_rollback(
         ));
     }
 
+    if auth.is_none()
+        && (!config.routing.extraction.routes.is_empty()
+            || !state.config().routing.extraction.routes.is_empty())
+    {
+        return Err(ApiError::Forbidden);
+    }
+    crate::config::overrides::save_runtime_overrides(&state.boot_config_file, &config)
+        .map_err(|error| ApiError::InternalError(error.to_string()))?;
     let config = std::sync::Arc::new(config);
+    state.learning.clear();
+    if config.server.master_api_key != state.config().server.master_api_key
+        || !config.server.ui_session_auth
+    {
+        state.ui_sessions.clear();
+    }
     state.runtime_config.store(config.clone());
     let _ = state.config_watch_tx.send(config.clone());
     state.provider_registry.init_from_config(&state).await;
     if let Ok(mut engine) = state.route_engine.write() {
         engine.update_config(config.clone());
     }
-    crate::config::overrides::save_runtime_overrides(&state.boot_config_file, &config)
-        .map_err(|error| ApiError::InternalError(error.to_string()))?;
     let _ = sqlx::query(
         "INSERT INTO config_audit_log (actor, action, target_type, target_id) VALUES (?, ?, ?, ?)",
     )
-    .bind("operator")
+    .bind(audit_actor(auth.as_ref().map(|Extension(ctx)| ctx)))
     .bind("config_rollback")
     .bind("config_snapshot")
     .bind(snapshot_id.to_string())

@@ -106,7 +106,7 @@ pub async fn auth_middleware(
     let has_authorization_header = !auth_header.is_empty();
 
     if let Some(token) = auth_header.strip_prefix("Bearer ") {
-        if token == master_key {
+        if !master_key.is_empty() && token == master_key {
             return run_authorized(
                 req,
                 next,
@@ -198,7 +198,7 @@ pub async fn auth_middleware(
                 }
             })
         }) {
-            if query_key == master_key {
+            if !master_key.is_empty() && query_key == master_key {
                 return run_authorized(
                     req,
                     next,

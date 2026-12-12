@@ -485,6 +485,10 @@ pub fn build_router(state: AppState) -> Router {
             axum::routing::put(crate::api::routes::admin_config_save),
         )
         .route(
+            "/admin/extraction/learning",
+            axum::routing::post(crate::api::routes::learning),
+        )
+        .route(
             "/admin/config/rollback",
             axum::routing::post(crate::api::routes::admin_config_rollback),
         )

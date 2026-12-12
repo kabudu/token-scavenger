@@ -24,6 +24,8 @@ pub struct AppState {
     /// Immutable boot configuration.
     pub boot_config: Arc<Config>,
 
+    pub(crate) learning: Arc<crate::router::learning::Learner>,
+    pub(crate) config_write: Arc<tokio::sync::Mutex<()>>,
     /// Hot-reloadable effective runtime config.
     pub runtime_config: Arc<ArcSwap<Config>>,
 
@@ -144,6 +146,8 @@ impl AppState {
 
         Self {
             boot_config: Arc::clone(&config),
+            learning: Default::default(),
+            config_write: Default::default(),
             runtime_config: Arc::new(ArcSwap::new(Arc::clone(&config))),
             boot_config_file: config_path,
             db,
