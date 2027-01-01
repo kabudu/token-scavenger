@@ -37,7 +37,7 @@
 - **Model intelligence layer** with smart groups, task tags, modality flags,
   context-window awareness, and catalog freshness scoring
 - **Full OpenAI-compatible API** (chat completions + streaming SSE, embeddings, `/v1/models`)
-- **19 built-in providers** with automatic model discovery, including local OpenAI-compatible upstreams
+- **20 built-in providers** with automatic model discovery, including local OpenAI-compatible upstreams
 - **Circuit breakers, retries & health monitoring**
 - **Prometheus metrics**, request traces, incident feed, and diagnostic bundles
 - **Embedded web UI** with live dashboard, observability, logs, and config editor
@@ -123,6 +123,7 @@ Sign up for API keys from your preferred providers:
 | Mistral       | https://console.mistral.ai/                   |
 | NVIDIA NIM    | https://build.nvidia.com/                     |
 | Cloudflare    | https://developers.cloudflare.com/workers-ai/ |
+| OpenAI        | https://platform.openai.com/api-keys          |
 | DeepSeek      | https://platform.deepseek.com/                |
 | xAI Grok      | https://console.x.ai/                         |
 
@@ -219,7 +220,7 @@ src/
   db/           SQLite pool, migrations (9 tables), helpers
   discovery/    Model discovery, curated catalog, merge logic
   metrics/      Prometheus counters/histograms, structured tracing
-  providers/    19 provider adapter implementations
+  providers/    20 provider adapter implementations
   resilience/   Circuit breakers, health tracking, retry/backoff
   router/       Route planning engine, policy, model groups, fallback
   ui/           Embedded operator web UI (9 views)
@@ -426,7 +427,10 @@ Open `http://localhost:8000/ui` for the operator dashboard. Navigation collapses
 - Chat Tester - compare streaming and standard responses
 - Extraction - learn from live traffic, review templates and approve recipes
 
-![Management Console](resources/ConsoleScreenshot.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="resources/ConsoleScreenshotDark.png">
+  <img alt="Management Console" src="resources/ConsoleScreenshot.png">
+</picture>
 
 Config changes made through the web UI take effect immediately without restarting
 the application. Server bind address, routing policy, resilience settings, and

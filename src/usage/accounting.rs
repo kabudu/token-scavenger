@@ -74,6 +74,8 @@ pub async fn record_usage(state: &AppState, record: UsageRecord<'_>) -> Result<(
         }
     };
 
+    let mut tx = state.db.begin().await?;
+
     sqlx::query(
         "INSERT INTO request_log (request_id, endpoint_kind, requested_model, selected_provider_id, selected_model_id, status, http_status, latency_ms, streaming, project_id, api_key_prefix)
          VALUES (?, ?, ?, ?, ?, 'success', 200, ?, ?, ?, ?)
@@ -98,7 +100,7 @@ pub async fn record_usage(state: &AppState, record: UsageRecord<'_>) -> Result<(
     .bind(record.streaming)
     .bind(&project.project_id)
     .bind(&project.api_key_prefix)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
 
     sqlx::query(
@@ -121,41 +123,41 @@ pub async fn record_usage(state: &AppState, record: UsageRecord<'_>) -> Result<(
     .bind(cost.formula_json.to_string())
     .bind(&project.project_id)
     .bind(&project.api_key_prefix)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
 
-    // Emit metrics
+    if let Some((_, events)) = state.pending_trace_events.remove(record.request_id) {
+        for ev in events {
+            let _ = sqlx::query(
+                "INSERT INTO request_trace_events
+                 (request_id, event_type, provider_id, model_id, outcome, latency_ms, details_json)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&ev.request_id)
+            .bind(&ev.event_type)
+            .bind(ev.provider_id.as_deref())
+            .bind(ev.model_id.as_deref())
+            .bind(ev.outcome.as_deref())
+            .bind(ev.latency_ms)
+            .bind(&ev.details_json)
+            .execute(&mut *tx)
+            .await;
+        }
+    }
+
+    tx.commit().await?;
+
+    // Emit metrics under a single lock acquisition
     crate::projects::remove_request_project(state, record.request_id);
-    crate::metrics::prometheus::record_request(
+    crate::metrics::prometheus::record_completed_usage(
         record.provider_id,
         record.model_id,
         record.endpoint_kind,
         "success",
-    );
-    crate::metrics::prometheus::record_tokens(
-        record.provider_id,
-        record.model_id,
-        "input",
-        usage.prompt_tokens,
-    );
-    crate::metrics::prometheus::record_tokens(
-        record.provider_id,
-        record.model_id,
-        "output",
-        usage.completion_tokens,
-    );
-    crate::metrics::prometheus::record_estimated_cost(
-        record.provider_id,
-        record.model_id,
-        &cost.confidence,
-        cost.amount_usd,
-    );
-    crate::metrics::prometheus::record_project_usage(
         &project.project_id,
-        record.endpoint_kind,
-        "success",
         usage.prompt_tokens,
         usage.completion_tokens,
+        &cost.confidence,
         cost.amount_usd,
     );
 
@@ -188,6 +190,7 @@ pub async fn record_failure(
         let redacted = crate::util::redact::redact_config_secrets(&config, summary);
         crate::observability::short_error(&redacted)
     });
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         "INSERT INTO request_log (request_id, endpoint_kind, requested_model, selected_provider_id, selected_model_id, status, http_status, latency_ms, streaming, error_code, error_summary, project_id, api_key_prefix)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -214,8 +217,29 @@ pub async fn record_failure(
     .bind(error_summary)
     .bind(&project.project_id)
     .bind(&project.api_key_prefix)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+
+    if let Some((_, events)) = state.pending_trace_events.remove(record.request_id) {
+        for ev in events {
+            let _ = sqlx::query(
+                "INSERT INTO request_trace_events
+                 (request_id, event_type, provider_id, model_id, outcome, latency_ms, details_json)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&ev.request_id)
+            .bind(&ev.event_type)
+            .bind(ev.provider_id.as_deref())
+            .bind(ev.model_id.as_deref())
+            .bind(ev.outcome.as_deref())
+            .bind(ev.latency_ms)
+            .bind(&ev.details_json)
+            .execute(&mut *tx)
+            .await;
+        }
+    }
+
+    tx.commit().await?;
 
     crate::projects::remove_request_project(state, record.request_id);
     crate::metrics::prometheus::record_request(

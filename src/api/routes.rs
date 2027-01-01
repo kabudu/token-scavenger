@@ -292,18 +292,38 @@ pub async fn ui_static(
     Ok(Html(content).into_response())
 }
 
-/// GET /ui/logo.png — serves the project logo.
+/// GET /ui/app.css — serves the combined admin stylesheet with immutable caching.
+pub async fn ui_css() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        concat!(
+            include_str!("../ui/styles.css"),
+            include_str!("../ui/admin.css")
+        ),
+    )
+}
+
+/// GET /ui/logo.png — serves the project logo with browser caching.
 pub async fn ui_logo() -> impl IntoResponse {
     (
-        [(header::CONTENT_TYPE, "image/png")],
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
         include_bytes!("../../resources/TokenScavengerLogo.png"),
     )
 }
 
-/// GET /favicon.ico — serves the project logo as favicon.
+/// GET /favicon.ico — serves the project logo as favicon with browser caching.
 pub async fn favicon() -> impl IntoResponse {
     (
-        [(header::CONTENT_TYPE, "image/png")],
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
         include_bytes!("../../resources/TokenScavengerLogo.png"),
     )
 }
@@ -384,7 +404,10 @@ pub async fn admin_session(
     state
         .ui_sessions
         .insert(token.clone(), chrono::Utc::now().timestamp());
-    let cookie = format!("tokenscavenger_session={token}; HttpOnly; SameSite=Lax; Path=/");
+    let cookie = format!(
+        "tokenscavenger_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
+        crate::app::state::UI_SESSION_TTL_SECS
+    );
     let mut response = Json(serde_json::json!({"status": "ok"})).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
@@ -400,10 +423,10 @@ pub async fn admin_config(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let config = state.config();
     let mut value = serde_json::to_value(&*config).unwrap_or_default();
-    if !auth.is_some_and(|Extension(ctx)| ctx.role == crate::api::auth::AdminRole::Admin) {
-        if let Some(routing) = value["routing"].as_object_mut() {
-            routing.remove("extraction");
-        }
+    if !auth.is_some_and(|Extension(ctx)| ctx.role == crate::api::auth::AdminRole::Admin)
+        && let Some(routing) = value["routing"].as_object_mut()
+    {
+        routing.remove("extraction");
     }
     Ok(Json(crate::util::redact::redact_json_value(value)))
 }
@@ -564,13 +587,27 @@ pub async fn admin_route_plan(
         Some(project_id) => crate::projects::load_project_policy(&state.db, project_id).await?,
         None => None,
     };
-    let explanations = crate::router::selection::explain_policy_plan(
+    let project_snapshot = match project_policy.as_ref() {
+        Some(pp) => Some(
+            crate::projects::load_project_policy_snapshot(&state, pp, None, token_estimate).await?,
+        ),
+        None => None,
+    };
+    let candidate_pairs: Vec<(String, String)> = raw_plan
+        .iter()
+        .map(|attempt| (attempt.provider_id.clone(), attempt.model_id.clone()))
+        .collect();
+    let candidate_rows =
+        crate::discovery::model_intelligence::load_candidate_models(&state.db, &candidate_pairs)
+            .await;
+    let explanations = crate::router::selection::explain_policy_plan_with_rows(
         raw_plan,
         &state,
         &policy,
         &model,
         endpoint_kind,
         token_estimate,
+        Some(&candidate_rows),
     )
     .await;
     for explanation in explanations {
@@ -585,28 +622,24 @@ pub async fn admin_route_plan(
             .get(&attempt.provider_id)
             .map(|b| format!("{:?}", b.state()))
             .unwrap_or_else(|| "Closed".to_string());
-        let model_state = sqlx::query_as::<_, (bool, bool, bool)>(
-            "SELECT enabled, supports_chat, supports_embeddings FROM models WHERE provider_id = ? AND upstream_model_id = ?",
-        )
-        .bind(&attempt.provider_id)
-        .bind(&attempt.model_id)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or((true, true, true));
-        let model_enabled = model_state.0;
+        let candidate_row =
+            candidate_rows.get(&(attempt.provider_id.clone(), attempt.model_id.clone()));
+        let model_enabled = candidate_row.map(|row| row.enabled).unwrap_or(true);
         let endpoint_supported = match endpoint_kind {
-            crate::providers::traits::EndpointKind::ChatCompletions => model_state.1,
-            crate::providers::traits::EndpointKind::Embeddings => model_state.2,
+            crate::providers::traits::EndpointKind::ChatCompletions => {
+                candidate_row.map(|row| row.supports_chat).unwrap_or(true)
+            }
+            crate::providers::traits::EndpointKind::Embeddings => candidate_row
+                .map(|row| row.supports_embeddings)
+                .unwrap_or(true),
             crate::providers::traits::EndpointKind::ModelList => true,
         };
-        let compatibility = crate::discovery::model_intelligence::model_compatibility(
-            &state,
-            &attempt,
+        let compatibility = crate::discovery::model_intelligence::compatibility_from_candidate(
+            &attempt.provider_id,
+            &attempt.model_id,
+            candidate_row,
             route_requirements,
-        )
-        .await;
+        );
         let free_only = config
             .providers
             .iter()
@@ -622,11 +655,13 @@ pub async fn admin_route_plan(
             && breaker != "Open"
             && breaker != "HalfOpen";
         let mut project_reasons = Vec::new();
-        if let Some(project_policy) = project_policy.as_ref() {
-            project_reasons = crate::projects::project_policy_skip_reasons(
+        if let (Some(project_policy), Some(snapshot)) =
+            (project_policy.as_ref(), project_snapshot.as_ref())
+        {
+            project_reasons = crate::projects::project_policy_skip_reasons_with_snapshot(
                 &state,
                 project_policy,
-                None,
+                snapshot,
                 &model,
                 &attempt,
                 token_estimate,
@@ -1614,7 +1649,7 @@ pub async fn admin_config_save(
                     }
 
                     let full_query = format!("{} {}) {}", query, values, update);
-                    let mut sql = sqlx::query(&full_query)
+                    let mut sql = sqlx::query(sqlx::AssertSqlSafe(full_query))
                         .bind(provider_id)
                         .bind(model_id)
                         .bind(model_id);
@@ -1642,6 +1677,7 @@ pub async fn admin_config_save(
                         tracing::error!("Failed to update model priority/enabled: {:?}", e);
                     } else {
                         changed = true;
+                        state.all_models_cache.invalidate_all();
                     }
                 }
             }
@@ -1727,6 +1763,7 @@ pub async fn admin_config_save(
             state.ui_sessions.clear();
         }
         state.runtime_config.store(config.clone());
+        state.refresh_config_derived_caches(&config);
         let _ = state.config_watch_tx.send(config.clone());
 
         // Re-initialize the provider registry with the effective config
@@ -1843,6 +1880,7 @@ pub async fn admin_config_rollback(
         state.ui_sessions.clear();
     }
     state.runtime_config.store(config.clone());
+    state.refresh_config_derived_caches(&config);
     let _ = state.config_watch_tx.send(config.clone());
     state.provider_registry.init_from_config(&state).await;
     if let Ok(mut engine) = state.route_engine.write() {
@@ -2040,6 +2078,26 @@ pub async fn admin_save_model_group(
 pub struct AnalyticsQuery {
     pub period: Option<String>,
     pub limit: Option<u32>,
+}
+
+pub async fn admin_analytics_dashboard(
+    State(state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<AnalyticsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let period = query.period.unwrap_or_else(|| "24h".to_string());
+    let (traffic, distribution, summary, metrics) = tokio::join!(
+        crate::usage::aggregation::get_hourly_traffic(&state, &period),
+        crate::usage::aggregation::get_provider_distribution(&state, &period),
+        crate::usage::aggregation::get_usage_series(&state, &period),
+        crate::usage::aggregation::get_period_summary(&state, &period),
+    );
+    Ok(Json(serde_json::json!({
+        "period": period,
+        "traffic": traffic,
+        "distribution": distribution,
+        "summary": summary,
+        "metrics": metrics,
+    })))
 }
 
 pub async fn admin_analytics_traffic(

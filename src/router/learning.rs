@@ -334,7 +334,7 @@ impl Learner {
         }
         let (recipe, _) = s.draft.as_ref()?;
         Some(
-            json!({"group":group,"project":s.project,"recipe":{"json":recipe,"sha256":format!("{:x}",Sha256::digest(recipe.as_bytes()))}}),
+            json!({"group":group,"project":s.project,"recipe":{"json":recipe,"sha256":crate::util::sha256_hex(recipe.as_bytes())}}),
         )
     }
 }

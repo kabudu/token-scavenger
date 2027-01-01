@@ -1,6 +1,6 @@
 # Provider Support Matrix
 
-TokenScavenger ships with 19 built-in provider adapters. This document details each provider's API format, capabilities, free-tier limits, paid fallback behavior, and known quirks.
+TokenScavenger ships with 20 built-in provider adapters. This document details each provider's API format, capabilities, free-tier limits, paid fallback behavior, and known quirks.
 
 ## Legend
 
@@ -32,6 +32,7 @@ TokenScavenger ships with 19 built-in provider adapters. This document details e
 | SiliconFlow | OpenAI-compat | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ (1k RPM free) |
 | ZAI / Zhipu | Semi-OpenAI | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ (flash models) |
 | Cohere | Native v2/chat | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ (1k calls/month) |
+| OpenAI | OpenAI | ✅ | ✅ | ✅ | ✅ | ✅ | Paid fallback |
 | DeepSeek | OpenAI-compat | ✅ | ✅ | ✅ | ❌ | ❌ | Paid fallback |
 | xAI (Grok) | OpenAI-compat | ✅ | ✅ | ✅ | ❌ | ✅ | Paid fallback |
 
@@ -277,6 +278,21 @@ retired groups pruned automatically by migration.
 | **Quirks** | ⚠️ Uses `/v2/chat` not `/v1/chat/completions`. Content is an array of objects `[{type: "text", text: "..."}]`. SSE uses named event types. Trial: 1,000 calls/month, 20 req/min. |
 | **Rate limits** | 20 req/min (trial), 500 req/min (production) |
 | **Docs** | https://docs.cohere.com |
+
+### OpenAI
+
+| Property | Value |
+|----------|-------|
+| **Base URL** | `https://api.openai.com/v1` |
+| **Auth** | `Authorization: Bearer <key>` |
+| **Chat endpoint** | `POST /chat/completions` |
+| **Embeddings endpoint** | `POST /embeddings` |
+| **Models endpoint** | `GET /models` |
+| **Format** | Native OpenAI |
+| **Paid models** | `gpt-5.4-mini`, `gpt-5.4`, `gpt-4.1-mini`, `gpt-4.1`, `gpt-4o-mini`, `text-embedding-3-small` (plus discovered models) |
+| **Quirks** | ⚠️ Sends `max_completion_tokens` instead of legacy `max_tokens` for GPT-5 and o-series compatibility. Reasoning models (`o1`/`o3`/`o4`/`gpt-5`) may reject unsupported sampling parameters such as `temperature` or penalties. Discovery filters out non-chat media/moderation/realtime endpoints. |
+| **Routing** | Configure with `free_only = false`; TokenScavenger routes to it only when `[routing].allow_paid_fallback = true`. |
+| **Docs** | https://platform.openai.com/docs/api-reference |
 
 ### DeepSeek
 

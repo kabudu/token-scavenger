@@ -154,6 +154,7 @@ async fn load_db_config_overrides(state: &AppState) {
         }
         let config = std::sync::Arc::new(config);
         state.runtime_config.store(config.clone());
+        state.refresh_config_derived_caches(&config);
         let _ = state.config_watch_tx.send(config);
         info!("Loaded {} provider overrides from DB", row_count);
     }
@@ -176,6 +177,9 @@ async fn seed_configured_providers(
     db: &SqlitePool,
     providers: &[crate::config::schema::ProviderConfig],
 ) {
+    let Ok(mut tx) = db.begin().await else {
+        return;
+    };
     for provider in providers {
         if let Err(error) = sqlx::query(
             "INSERT INTO providers (provider_id, display_name, enabled, base_url, free_only)
@@ -191,7 +195,7 @@ async fn seed_configured_providers(
         .bind(provider.enabled)
         .bind(provider.base_url.as_deref())
         .bind(provider.free_only)
-        .execute(db)
+        .execute(&mut *tx)
         .await
         {
             tracing::warn!(
@@ -201,6 +205,7 @@ async fn seed_configured_providers(
             );
         }
     }
+    let _ = tx.commit().await;
 }
 
 /// Spawn background task loops.
@@ -212,6 +217,9 @@ fn spawn_background_tasks(base_state: AppState) {
             tokio::select! {
                 _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
                     s.affinity.sweep();
+                    s.sweep_expired_caches();
+                    s.flush_pending_key_last_used().await;
+                    s.flush_all_traces().await;
                     crate::metrics::prometheus::record_affinity_sessions(s.affinity.live_scopes());
                 }
                 _ = shutdown_rx.changed() => {
@@ -250,9 +258,20 @@ fn spawn_background_tasks(base_state: AppState) {
             let mut shutdown_rx = s.shutdown_rx.clone();
             tokio::select! {
                 _ = tokio::time::sleep(std::time::Duration::from_secs(interval)) => {
-                    for provider_id in s.config().providers.iter().filter(|p| p.enabled).map(|p| p.id.clone()) {
-                        crate::resilience::health::probe_provider(&s, &provider_id).await;
-                    }
+                    use futures::StreamExt;
+                    let provider_ids: Vec<String> = s
+                        .config()
+                        .providers
+                        .iter()
+                        .filter(|p| p.enabled)
+                        .map(|p| p.id.clone())
+                        .collect();
+                    let state_ref = &s;
+                    futures::stream::iter(provider_ids)
+                        .for_each_concurrent(8, |provider_id| async move {
+                            crate::resilience::health::probe_provider(state_ref, &provider_id).await;
+                        })
+                        .await;
                 }
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() { break; }
@@ -280,26 +299,18 @@ fn spawn_background_tasks(base_state: AppState) {
     });
     base_state.background_handles.lock().unwrap().push(handle);
 
-    // Usage aggregation flush loop
-    let s = base_state.clone();
-    let handle = tokio::spawn(async move {
-        loop {
-            let mut shutdown_rx = s.shutdown_rx.clone();
-            tokio::select! {
-                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {
-                    info!("Usage flush: health states up to date");
-                }
-                _ = shutdown_rx.changed() => { if *shutdown_rx.borrow() { break; } }
-            }
-        }
-        info!("Usage flush loop stopped");
-    });
-    base_state.background_handles.lock().unwrap().push(handle);
-
     // Pricing catalog refresh loop. Runs in the background so startup/readiness
     // are not blocked by provider pricing pages.
     let s = base_state.clone();
     let handle = tokio::spawn(async move {
+        let mut shutdown_rx = s.shutdown_rx.clone();
+        // Brief stagger so initial pricing refresh does not contend with startup model discovery.
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() { return; }
+            }
+        }
         match crate::usage::pricing_catalog::refresh_pricing_sources(&s.db, &s.http_client, false)
             .await
         {
@@ -364,6 +375,10 @@ pub fn build_router(state: AppState) -> Router {
     let public = Router::new()
         .route("/healthz", axum::routing::get(crate::api::routes::healthz))
         .route("/readyz", axum::routing::get(crate::api::routes::readyz))
+        .route(
+            "/ui/app.css",
+            axum::routing::get(crate::api::routes::ui_css),
+        )
         .route(
             "/ui/logo.png",
             axum::routing::get(crate::api::routes::ui_logo),
@@ -501,6 +516,10 @@ pub fn build_router(state: AppState) -> Router {
             axum::routing::delete(crate::api::routes::admin_delete_model_group),
         )
         .route(
+            "/admin/analytics/dashboard",
+            axum::routing::get(crate::api::routes::admin_analytics_dashboard),
+        )
+        .route(
             "/admin/analytics/traffic",
             axum::routing::get(crate::api::routes::admin_analytics_traffic),
         )
@@ -563,6 +582,7 @@ pub fn build_router(state: AppState) -> Router {
 
     public
         .merge(protected)
+        .layer(tower_http::compression::CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .layer(from_fn_with_state(
             state.clone(),

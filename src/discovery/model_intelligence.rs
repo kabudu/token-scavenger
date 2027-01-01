@@ -49,10 +49,11 @@ pub struct ModelRequestRequirements {
 
 impl ModelRequestRequirements {
     pub fn for_chat(request: &NormalizedChatRequest) -> Self {
-        let prompt_tokens = request
-            .prompt_size_hint()
-            .div_ceil(4)
-            .min(u64::MAX as usize) as u64;
+        Self::for_chat_with_hint(request, request.prompt_size_hint())
+    }
+
+    pub fn for_chat_with_hint(request: &NormalizedChatRequest, prompt_size_hint: usize) -> Self {
+        let prompt_tokens = prompt_size_hint.div_ceil(4).min(u64::MAX as usize) as u64;
         Self {
             requires_tools: request
                 .tools
@@ -162,11 +163,28 @@ pub fn infer_model_intelligence(
     }
 }
 
-async fn load_intelligence_rows(
+/// Consolidated per-candidate row fetched once from `models LEFT JOIN providers`
+/// and shared across enablement, intelligence, tool prioritization, and policy scoring.
+#[derive(Debug, Clone)]
+pub struct CandidateModelRow {
+    pub enabled: bool,
+    pub supports_chat: bool,
+    pub supports_embeddings: bool,
+    pub supports_tools: bool,
+    pub supports_json_mode: bool,
+    pub supports_vision: bool,
+    pub priority: i64,
+    pub metadata_json: Option<String>,
+    pub discovery_state: Option<String>,
+    pub discovered_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+pub async fn load_candidate_models(
     db: &sqlx::SqlitePool,
     pairs: &[(String, String)],
-) -> std::collections::HashMap<(String, String), IntelligenceRow> {
-    let mut rows = std::collections::HashMap::new();
+) -> std::collections::HashMap<(String, String), CandidateModelRow> {
+    let mut rows = std::collections::HashMap::with_capacity(pairs.len());
     for chunk in pairs.chunks(60) {
         if chunk.is_empty() {
             continue;
@@ -177,8 +195,9 @@ async fn load_intelligence_rows(
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "SELECT m.provider_id, m.upstream_model_id, m.supports_chat, m.supports_embeddings,
-                    m.supports_tools, m.supports_json_mode, m.supports_vision, m.metadata_json,
+            "SELECT m.provider_id, m.upstream_model_id, m.enabled, m.supports_chat,
+                    m.supports_embeddings, m.supports_tools, m.supports_json_mode,
+                    m.supports_vision, m.priority, m.metadata_json,
                     p.discovery_state, m.discovered_at, m.updated_at
              FROM models m
              LEFT JOIN providers p ON p.provider_id = m.provider_id
@@ -194,12 +213,14 @@ async fn load_intelligence_rows(
                 bool,
                 bool,
                 bool,
+                bool,
+                i64,
                 Option<String>,
                 Option<String>,
                 Option<String>,
                 Option<String>,
             ),
-        >(&sql);
+        >(sqlx::AssertSqlSafe(sql));
         for (provider_id, model_id) in chunk {
             query = query.bind(provider_id).bind(model_id);
         }
@@ -209,11 +230,13 @@ async fn load_intelligence_rows(
         for (
             provider_id,
             model_id,
+            enabled,
             supports_chat,
             supports_embeddings,
             supports_tools,
             supports_json_mode,
             supports_vision,
+            priority,
             metadata_json,
             discovery_state,
             discovered_at,
@@ -222,105 +245,70 @@ async fn load_intelligence_rows(
         {
             rows.insert(
                 (provider_id, model_id),
-                (
+                CandidateModelRow {
+                    enabled,
                     supports_chat,
                     supports_embeddings,
                     supports_tools,
                     supports_json_mode,
                     supports_vision,
+                    priority,
                     metadata_json,
                     discovery_state,
                     discovered_at,
                     updated_at,
-                ),
+                },
             );
         }
     }
     rows
 }
 
-pub async fn model_compatibility(
-    state: &AppState,
-    attempt: &RouteAttempt,
+pub fn compatibility_from_candidate(
+    provider_id: &str,
+    model_id: &str,
+    row: Option<&CandidateModelRow>,
     requirements: ModelRequestRequirements,
 ) -> CompatibilityDecision {
-    let rows = load_intelligence_rows(
-        &state.db,
-        &[(attempt.provider_id.clone(), attempt.model_id.clone())],
-    )
-    .await;
-    let Some(row) = rows.get(&(attempt.provider_id.clone(), attempt.model_id.clone())) else {
+    let Some(row) = row else {
         return CompatibilityDecision {
             compatible: true,
             reasons: vec!["model intelligence unavailable; using provider capability".to_string()],
         };
     };
-    compatibility_from_row(&attempt.provider_id, &attempt.model_id, row, requirements)
-}
-
-type IntelligenceRow = (
-    bool,
-    bool,
-    bool,
-    bool,
-    bool,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
-
-fn compatibility_from_row(
-    provider_id: &str,
-    model_id: &str,
-    row: &IntelligenceRow,
-    requirements: ModelRequestRequirements,
-) -> CompatibilityDecision {
-    let (
-        supports_chat,
-        supports_embeddings,
-        supports_tools,
-        supports_json_mode,
-        supports_vision,
-        metadata_json,
-        provider_discovery_state,
-        discovered_at,
-        updated_at,
-    ) = row;
-
     let intelligence = infer_model_intelligence(
         provider_id,
         model_id,
-        metadata_json.as_deref(),
-        *supports_embeddings,
-        provider_discovery_state.as_deref(),
-        discovered_at.as_deref(),
-        updated_at.as_deref(),
+        row.metadata_json.as_deref(),
+        row.supports_embeddings,
+        row.discovery_state.as_deref(),
+        row.discovered_at.as_deref(),
+        row.updated_at.as_deref(),
     );
 
     let mut reasons = Vec::new();
-    if !*supports_chat {
+    if !row.supports_chat {
         reasons.push("filtered by model chat capability".to_string());
     }
-    if requirements.requires_tools && !(*supports_tools && intelligence.supports_tools) {
+    if requirements.requires_tools && !(row.supports_tools && intelligence.supports_tools) {
         reasons.push("filtered by model tool-call capability".to_string());
     }
-    if requirements.requires_json_mode && !(*supports_json_mode && intelligence.supports_json_mode)
+    if requirements.requires_json_mode
+        && !(row.supports_json_mode && intelligence.supports_json_mode)
     {
         reasons.push("filtered by model JSON-mode capability".to_string());
     }
-    if requirements.requires_vision && !(*supports_vision || intelligence.supports_vision) {
+    if requirements.requires_vision && !(row.supports_vision || intelligence.supports_vision) {
         reasons.push("filtered by model vision capability".to_string());
     }
     if let (Some(required), Some(context_window)) = (
         requirements.required_context_tokens,
         intelligence.context_window,
-    ) {
-        if required > context_window {
-            reasons.push(format!(
-                "filtered by context window: required {required} > available {context_window}"
-            ));
-        }
+    ) && required > context_window
+    {
+        reasons.push(format!(
+            "filtered by context window: required {required} > available {context_window}"
+        ));
     }
 
     CompatibilityDecision {
@@ -329,29 +317,37 @@ fn compatibility_from_row(
     }
 }
 
-pub async fn filter_by_model_intelligence(
-    plan: Vec<RouteAttempt>,
+pub async fn model_compatibility(
     state: &AppState,
+    attempt: &RouteAttempt,
+    requirements: ModelRequestRequirements,
+) -> CompatibilityDecision {
+    let rows = load_candidate_models(
+        &state.db,
+        &[(attempt.provider_id.clone(), attempt.model_id.clone())],
+    )
+    .await;
+    compatibility_from_candidate(
+        &attempt.provider_id,
+        &attempt.model_id,
+        rows.get(&(attempt.provider_id.clone(), attempt.model_id.clone())),
+        requirements,
+    )
+}
+
+pub fn filter_by_model_intelligence_with_rows(
+    plan: Vec<RouteAttempt>,
+    rows: &std::collections::HashMap<(String, String), CandidateModelRow>,
     requirements: ModelRequestRequirements,
 ) -> Vec<RouteAttempt> {
-    let pairs = plan
-        .iter()
-        .map(|attempt| (attempt.provider_id.clone(), attempt.model_id.clone()))
-        .collect::<Vec<_>>();
-    let rows = load_intelligence_rows(&state.db, &pairs).await;
     let mut filtered = Vec::with_capacity(plan.len());
     for attempt in plan {
-        let decision = match rows.get(&(attempt.provider_id.clone(), attempt.model_id.clone())) {
-            Some(row) => {
-                compatibility_from_row(&attempt.provider_id, &attempt.model_id, row, requirements)
-            }
-            None => CompatibilityDecision {
-                compatible: true,
-                reasons: vec![
-                    "model intelligence unavailable; using provider capability".to_string(),
-                ],
-            },
-        };
+        let decision = compatibility_from_candidate(
+            &attempt.provider_id,
+            &attempt.model_id,
+            rows.get(&(attempt.provider_id.clone(), attempt.model_id.clone())),
+            requirements,
+        );
         if decision.compatible {
             filtered.push(attempt);
         } else {
@@ -364,6 +360,19 @@ pub async fn filter_by_model_intelligence(
         }
     }
     filtered
+}
+
+pub async fn filter_by_model_intelligence(
+    plan: Vec<RouteAttempt>,
+    state: &AppState,
+    requirements: ModelRequestRequirements,
+) -> Vec<RouteAttempt> {
+    let pairs = plan
+        .iter()
+        .map(|attempt| (attempt.provider_id.clone(), attempt.model_id.clone()))
+        .collect::<Vec<_>>();
+    let rows = load_candidate_models(&state.db, &pairs).await;
+    filter_by_model_intelligence_with_rows(plan, &rows, requirements)
 }
 
 pub fn intelligence_metadata(
@@ -395,6 +404,9 @@ pub fn intelligence_metadata(
 }
 
 pub async fn seed_smart_model_groups(db: &sqlx::SqlitePool) {
+    let Ok(mut tx) = db.begin().await else {
+        return;
+    };
     for group in smart_model_groups() {
         let _ = sqlx::query(
             "INSERT OR IGNORE INTO model_groups (name, target_json, enabled, updated_at)
@@ -402,9 +414,10 @@ pub async fn seed_smart_model_groups(db: &sqlx::SqlitePool) {
         )
         .bind(group.name)
         .bind(serde_json::Value::Array(group.targets).to_string())
-        .execute(db)
+        .execute(&mut *tx)
         .await;
     }
+    let _ = tx.commit().await;
 }
 
 struct SmartModelGroup {
@@ -427,8 +440,9 @@ fn smart_model_groups() -> Vec<SmartModelGroup> {
             name: "chat:default",
             targets: vec![
                 target("google", "gemini-2.5-flash"),
-                target("cerebras", "llama-3.3-70b"),
                 target("groq", "openai/gpt-oss-120b"),
+                target("cerebras", "gpt-oss-120b"),
+                target("openrouter", "z-ai/glm-5.3:free"),
             ],
         },
         SmartModelGroup {
@@ -436,17 +450,17 @@ fn smart_model_groups() -> Vec<SmartModelGroup> {
             targets: vec![
                 target("groq", "openai/gpt-oss-20b"),
                 target("google", "gemini-2.5-flash-lite"),
-                target("cerebras", "llama3.1-8b"),
+                target("cerebras", "qwen-3.8-27b"),
                 target("ollama", "llama3.2"),
             ],
         },
         SmartModelGroup {
             name: "cheap:code",
             targets: vec![
-                target("openrouter", "cohere/north-mini-code:free"),
+                target("openrouter", "z-ai/glm-5.3:free"),
                 target("siliconflow", "deepseek-ai/DeepSeek-V3"),
                 target("ollama", "qwen2.5-coder:7b"),
-                target("mistral", "open-mistral-nemo"),
+                target("mistral", "ministral-8b-latest"),
             ],
         },
         SmartModelGroup {
@@ -454,17 +468,19 @@ fn smart_model_groups() -> Vec<SmartModelGroup> {
             targets: vec![
                 target("cerebras", "gpt-oss-120b"),
                 target("groq", "openai/gpt-oss-120b"),
-                target("siliconflow", "deepseek-ai/DeepSeek-V3"),
+                target("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
                 target("deepseek", "deepseek-v4-pro"),
                 target("xai", "grok-4.20-reasoning"),
+                target("openai", "gpt-5.4"),
             ],
         },
         SmartModelGroup {
             name: "vision:balanced",
             targets: vec![
                 target("google", "gemini-2.5-flash"),
-                target("openrouter", "google/gemma-3-27b-it:free"),
+                target("openrouter", "google/gemma-4-31b-it:free"),
                 target("github-models", "gpt-4o-mini"),
+                target("openai", "gpt-4.1-mini"),
             ],
         },
         SmartModelGroup {
@@ -472,7 +488,7 @@ fn smart_model_groups() -> Vec<SmartModelGroup> {
             targets: vec![
                 target("google", "gemini-2.5-flash"),
                 target("openrouter", "openrouter/free"),
-                target("zai", "glm-4.5-flash"),
+                target("zai", "glm-4.7-flash"),
             ],
         },
         SmartModelGroup {
@@ -480,23 +496,24 @@ fn smart_model_groups() -> Vec<SmartModelGroup> {
             targets: vec![
                 target("groq", "openai/gpt-oss-20b"),
                 target("google", "gemini-2.5-flash-lite"),
-                target("cerebras", "llama3.1-8b"),
+                target("cerebras", "qwen-3.8-27b"),
             ],
         },
         SmartModelGroup {
             name: "agent-standard",
             targets: vec![
                 target("google", "gemini-2.5-flash"),
-                target("cerebras", "llama-3.3-70b"),
                 target("groq", "openai/gpt-oss-120b"),
+                target("cerebras", "gpt-oss-120b"),
             ],
         },
         SmartModelGroup {
             name: "agent-advanced",
             targets: vec![
                 target("cerebras", "gpt-oss-120b"),
-                target("openrouter", "cohere/north-mini-code:free"),
+                target("openrouter", "z-ai/glm-5.3:free"),
                 target("deepseek", "deepseek-v4-pro"),
+                target("openai", "gpt-5.4-mini"),
             ],
         },
     ]
@@ -521,6 +538,11 @@ fn infer_family(provider_id: &str, model_id: &str) -> String {
         "qwen".to_string()
     } else if model_id.contains("gpt-oss") {
         "gpt-oss".to_string()
+    } else if model_id.contains("gpt-")
+        || is_openai_o_series(model_id)
+        || (provider_id == "openai" && model_id.contains("text-embedding"))
+    {
+        "openai".to_string()
     } else if model_id.contains("glm") {
         "glm".to_string()
     } else if model_id.contains("grok") {
@@ -561,6 +583,20 @@ fn infer_context_window(model_id: &str) -> Option<u64> {
         Some(1_048_576)
     } else if model_id.contains("gpt-oss") || model_id.contains("gemma-3") {
         Some(131_072)
+    } else if model_id.contains("gemma-4") {
+        Some(262_144)
+    } else if model_id.contains("glm-5.3") || model_id.contains("nemotron-3") {
+        Some(1_000_000)
+    } else if model_id.contains("gpt-4.1") {
+        Some(1_047_576)
+    } else if is_openai_next_gen_gpt(model_id) {
+        Some(400_000)
+    } else if is_openai_o_series(model_id) {
+        Some(200_000)
+    } else if model_id.contains("gpt-4o") {
+        Some(128_000)
+    } else if model_id.contains("text-embedding-3") {
+        Some(8_191)
     } else if model_id.contains("grok-4") {
         Some(2_000_000)
     } else {
@@ -573,9 +609,14 @@ fn infer_vision(provider_id: &str, model_id: &str) -> bool {
         return false;
     }
     model_id.contains("vision")
+        || model_id.contains("-vl")
         || model_id.contains("gpt-4o")
+        || model_id.contains("gpt-4.1")
+        || is_openai_next_gen_gpt(model_id)
+        || is_openai_o_series(model_id)
         || model_id.contains("gemini")
         || model_id.contains("gemma-3")
+        || model_id.contains("gemma-4")
         || (provider_id == "google" && model_id.contains("flash"))
 }
 
@@ -583,8 +624,26 @@ fn infer_reasoning(model_id: &str) -> bool {
     model_id.contains("reason")
         || model_id.contains("deepseek")
         || model_id.contains("gpt-oss")
+        || is_openai_next_gen_gpt(model_id)
+        || is_openai_o_series(model_id)
         || model_id.contains("grok-4")
         || model_id.contains("r1")
+}
+
+fn is_openai_next_gen_gpt(model_id: &str) -> bool {
+    let base = model_id.rsplit('/').next().unwrap_or(model_id);
+    base.strip_prefix("gpt-")
+        .and_then(|rest| rest.as_bytes().first().copied())
+        .is_some_and(|digit| digit.is_ascii_digit() && digit >= b'5')
+}
+
+fn is_openai_o_series(model_id: &str) -> bool {
+    let base = model_id.rsplit('/').next().unwrap_or(model_id);
+    let bytes = base.as_bytes();
+    bytes.len() >= 2
+        && bytes[0] == b'o'
+        && bytes[1].is_ascii_digit()
+        && (bytes.len() == 2 || bytes[2] == b'-')
 }
 
 fn freshness(
@@ -696,6 +755,40 @@ mod tests {
         );
         assert!(gemma.supports_vision);
         assert_eq!(gemma.family, "gemma");
+
+        let openai_reasoning =
+            infer_model_intelligence("openai", "o4-mini", None, false, None, None, None);
+        assert_eq!(openai_reasoning.family, "openai");
+        assert!(openai_reasoning.supports_reasoning);
+        assert!(openai_reasoning.supports_vision);
+        assert_eq!(openai_reasoning.context_window, Some(200_000));
+
+        let openai_gpt41 =
+            infer_model_intelligence("openai", "gpt-4.1-mini", None, false, None, None, None);
+        assert_eq!(openai_gpt41.family, "openai");
+        assert!(openai_gpt41.supports_vision);
+        assert!(!openai_gpt41.supports_reasoning);
+        assert_eq!(openai_gpt41.context_window, Some(1_047_576));
+
+        let openai_gpt6 =
+            infer_model_intelligence("openai", "gpt-6.3-astra", None, false, None, None, None);
+        assert_eq!(openai_gpt6.family, "openai");
+        assert!(openai_gpt6.supports_vision);
+        assert!(openai_gpt6.supports_reasoning);
+        assert_eq!(openai_gpt6.context_window, Some(400_000));
+
+        let openai_embed = infer_model_intelligence(
+            "openai",
+            "text-embedding-3-small",
+            None,
+            true,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(openai_embed.family, "openai");
+        assert!(!openai_embed.supports_vision);
+        assert!(openai_embed.task_tags.contains(&"embeddings".to_string()));
     }
 
     #[test]

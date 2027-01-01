@@ -284,10 +284,10 @@ impl AffinityStore {
     }
 
     fn release_inflight(&self, key: &str, generation: u64) {
-        if let Some(mut entry) = self.scopes.get_mut(key) {
-            if entry.generation == generation {
-                entry.in_flight = false;
-            }
+        if let Some(mut entry) = self.scopes.get_mut(key)
+            && entry.generation == generation
+        {
+            entry.in_flight = false;
         }
     }
 
@@ -335,11 +335,11 @@ impl AffinityStore {
     }
 
     fn mark_incomplete(&self, key: &str, generation: u64) {
-        if let Some(mut entry) = self.scopes.get_mut(key) {
-            if entry.generation == generation {
-                entry.incomplete = true;
-                entry.in_flight = false;
-            }
+        if let Some(mut entry) = self.scopes.get_mut(key)
+            && entry.generation == generation
+        {
+            entry.incomplete = true;
+            entry.in_flight = false;
         }
     }
 }
@@ -445,13 +445,12 @@ impl StreamPin {
         self.provider_id = provider_id.to_string();
         self.model_id = model_id.to_string();
         self.continuation = crate::router::continuation::continuation_support(provider_id);
-        if let Some(tool_id) = tool_id {
-            if !tool_id.is_empty()
-                && self.tool_ids.len() < MAX_TOOL_DIGESTS
-                && !self.tool_ids.iter().any(|existing| existing == tool_id)
-            {
-                self.tool_ids.push(tool_id.to_string());
-            }
+        if let Some(tool_id) = tool_id
+            && !tool_id.is_empty()
+            && self.tool_ids.len() < MAX_TOOL_DIGESTS
+            && !self.tool_ids.iter().any(|existing| existing == tool_id)
+        {
+            self.tool_ids.push(tool_id.to_string());
         }
     }
 }
@@ -729,7 +728,7 @@ mod tests {
                     continue;
                 };
                 admitted += 1;
-                if sequence % 2 == 0 {
+                if sequence.is_multiple_of(2) {
                     lease.commit_success(
                         "groq",
                         "cheap",

@@ -64,7 +64,7 @@ pub fn curated_catalog() -> Vec<DiscoveredModel> {
             context_window: Some(1_048_576),
             free_tier: true,
         },
-        // OpenRouter free
+        // OpenRouter free (verified live December 2026)
         DiscoveredModel {
             provider_id: "openrouter".into(),
             upstream_model_id: "openrouter/free".into(),
@@ -75,34 +75,34 @@ pub fn curated_catalog() -> Vec<DiscoveredModel> {
         },
         DiscoveredModel {
             provider_id: "openrouter".into(),
-            upstream_model_id: "meta-llama/llama-3.3-70b-instruct:free".into(),
-            display_name: Some("Llama 3.3 70B (Free)".into()),
+            upstream_model_id: "z-ai/glm-5.3:free".into(),
+            display_name: Some("GLM 5.3 (Free)".into()),
             endpoint_compatibility: vec!["chat".into()],
-            context_window: Some(131_072),
+            context_window: Some(1_048_576),
             free_tier: true,
         },
         DiscoveredModel {
             provider_id: "openrouter".into(),
-            upstream_model_id: "cohere/north-mini-code:free".into(),
-            display_name: Some("North Mini Code (Free)".into()),
+            upstream_model_id: "google/gemma-4-31b-it:free".into(),
+            display_name: Some("Gemma 4 31B (Free)".into()),
             endpoint_compatibility: vec!["chat".into()],
-            context_window: Some(256_000),
+            context_window: Some(262_144),
             free_tier: true,
         },
         DiscoveredModel {
             provider_id: "openrouter".into(),
-            upstream_model_id: "openai/gpt-oss-20b:free".into(),
-            display_name: Some("GPT-OSS 20B (Free)".into()),
+            upstream_model_id: "nvidia/nemotron-3-ultra-550b-a55b:free".into(),
+            display_name: Some("Nemotron 3 Ultra 550B (Free)".into()),
             endpoint_compatibility: vec!["chat".into()],
-            context_window: Some(131_072),
+            context_window: Some(1_000_000),
             free_tier: true,
         },
         DiscoveredModel {
             provider_id: "openrouter".into(),
-            upstream_model_id: "google/gemma-3-27b-it:free".into(),
-            display_name: Some("Gemma 3 27B (Free)".into()),
+            upstream_model_id: "nvidia/nemotron-3.5-super-vl:free".into(),
+            display_name: Some("Nemotron 3.5 Super VL (Free)".into()),
             endpoint_compatibility: vec!["chat".into()],
-            context_window: Some(131_072),
+            context_window: Some(1_000_000),
             free_tier: true,
         },
         // Cloudflare
@@ -114,35 +114,20 @@ pub fn curated_catalog() -> Vec<DiscoveredModel> {
             context_window: Some(128_000),
             free_tier: true,
         },
-        // Cerebras
-        DiscoveredModel {
-            provider_id: "cerebras".into(),
-            upstream_model_id: "llama3.1-8b".into(),
-            display_name: Some("Llama 3.1 8B".into()),
-            endpoint_compatibility: vec!["chat".into()],
-            context_window: Some(128_000),
-            free_tier: true,
-        },
-        DiscoveredModel {
-            provider_id: "cerebras".into(),
-            upstream_model_id: "llama-3.3-70b".into(),
-            display_name: Some("Llama 3.3 70B (Cerebras)".into()),
-            endpoint_compatibility: vec!["chat".into()],
-            context_window: Some(131_072),
-            free_tier: true,
-        },
-        DiscoveredModel {
-            provider_id: "cerebras".into(),
-            upstream_model_id: "qwen-3-32b".into(),
-            display_name: Some("Qwen3 32B (Cerebras)".into()),
-            endpoint_compatibility: vec!["chat".into()],
-            context_window: Some(131_072),
-            free_tier: true,
-        },
+        // Cerebras: llama-3.3-70b, llama3.1-8b, and qwen-3-32b were deprecated
+        // in Feb–May 2026 in favor of gpt-oss-120b and qwen-3.8-27b.
         DiscoveredModel {
             provider_id: "cerebras".into(),
             upstream_model_id: "gpt-oss-120b".into(),
             display_name: Some("GPT-OSS 120B (Cerebras)".into()),
+            endpoint_compatibility: vec!["chat".into()],
+            context_window: Some(131_072),
+            free_tier: true,
+        },
+        DiscoveredModel {
+            provider_id: "cerebras".into(),
+            upstream_model_id: "qwen-3.8-27b".into(),
+            display_name: Some("Qwen 3.8 27B (Cerebras)".into()),
             endpoint_compatibility: vec!["chat".into()],
             context_window: Some(131_072),
             free_tier: true,
@@ -157,7 +142,8 @@ pub fn curated_catalog() -> Vec<DiscoveredModel> {
             context_window: Some(8192),
             free_tier: true,
         },
-        // Mistral
+        // Mistral: open-mistral-nemo retired July 2026; ministral-8b-latest and
+        // mistral-small-latest are the current small/edge aliases.
         DiscoveredModel {
             provider_id: "mistral".into(),
             upstream_model_id: "mistral-large-latest".into(),
@@ -168,10 +154,10 @@ pub fn curated_catalog() -> Vec<DiscoveredModel> {
         },
         DiscoveredModel {
             provider_id: "mistral".into(),
-            upstream_model_id: "open-mistral-nemo".into(),
-            display_name: Some("Mistral Nemo".into()),
+            upstream_model_id: "ministral-8b-latest".into(),
+            display_name: Some("Ministral 8B".into()),
             endpoint_compatibility: vec!["chat".into()],
-            context_window: Some(128_000),
+            context_window: Some(262_144),
             free_tier: true,
         },
         // GitHub Models
@@ -183,22 +169,13 @@ pub fn curated_catalog() -> Vec<DiscoveredModel> {
             context_window: Some(128_000),
             free_tier: true,
         },
-        // Z AI: glm-4-flash remains permanently free; GLM 4.5 Flash is the
-        // current free flagship.
+        // Z AI: glm-4-flash and glm-4.5-flash were deprecated in favor of glm-4.7-flash.
         DiscoveredModel {
             provider_id: "zai".into(),
-            upstream_model_id: "glm-4-flash".into(),
-            display_name: Some("GLM-4 Flash".into()),
+            upstream_model_id: "glm-4.7-flash".into(),
+            display_name: Some("GLM-4.7 Flash".into()),
             endpoint_compatibility: vec!["chat".into()],
-            context_window: Some(128_000),
-            free_tier: true,
-        },
-        DiscoveredModel {
-            provider_id: "zai".into(),
-            upstream_model_id: "glm-4.5-flash".into(),
-            display_name: Some("GLM-4.5 Flash".into()),
-            endpoint_compatibility: vec!["chat".into()],
-            context_window: Some(128_000),
+            context_window: Some(200_000),
             free_tier: true,
         },
         // SiliconFlow
@@ -262,6 +239,55 @@ pub fn curated_catalog() -> Vec<DiscoveredModel> {
             context_window: Some(256_000),
             free_tier: false,
         },
+        // OpenAI paid fallback
+        DiscoveredModel {
+            provider_id: "openai".into(),
+            upstream_model_id: "gpt-5.4-mini".into(),
+            display_name: Some("GPT-5.4 Mini".into()),
+            endpoint_compatibility: vec!["chat".into()],
+            context_window: Some(400_000),
+            free_tier: false,
+        },
+        DiscoveredModel {
+            provider_id: "openai".into(),
+            upstream_model_id: "gpt-5.4".into(),
+            display_name: Some("GPT-5.4".into()),
+            endpoint_compatibility: vec!["chat".into()],
+            context_window: Some(400_000),
+            free_tier: false,
+        },
+        DiscoveredModel {
+            provider_id: "openai".into(),
+            upstream_model_id: "gpt-4.1-mini".into(),
+            display_name: Some("GPT-4.1 Mini".into()),
+            endpoint_compatibility: vec!["chat".into()],
+            context_window: Some(1_047_576),
+            free_tier: false,
+        },
+        DiscoveredModel {
+            provider_id: "openai".into(),
+            upstream_model_id: "gpt-4.1".into(),
+            display_name: Some("GPT-4.1".into()),
+            endpoint_compatibility: vec!["chat".into()],
+            context_window: Some(1_047_576),
+            free_tier: false,
+        },
+        DiscoveredModel {
+            provider_id: "openai".into(),
+            upstream_model_id: "gpt-4o-mini".into(),
+            display_name: Some("GPT-4o Mini".into()),
+            endpoint_compatibility: vec!["chat".into()],
+            context_window: Some(128_000),
+            free_tier: false,
+        },
+        DiscoveredModel {
+            provider_id: "openai".into(),
+            upstream_model_id: "text-embedding-3-small".into(),
+            display_name: Some("Text Embedding 3 Small".into()),
+            endpoint_compatibility: vec!["embeddings".into()],
+            context_window: Some(8_191),
+            free_tier: false,
+        },
         // Local OpenAI-compatible providers. These are conservative examples;
         // dynamic discovery and operator-configured model rows remain the source
         // of truth for what is actually loaded on the workstation.
@@ -322,6 +348,17 @@ pub const RETIRED_UPSTREAM_IDS: &[&str] = &[
     // Advertised as free by OpenRouter discovery but live calls return
     // 404 "unavailable for free" (verified October 2026).
     "qwen/qwen3-coder:free",
+    // Retired/deprecated across OpenRouter, Cerebras, Mistral, and Z AI (verified December 2026).
+    "cohere/north-mini-code:free",
+    "google/gemma-3-27b-it:free",
+    "meta-llama/llama-3.3-70b-instruct:free",
+    "openai/gpt-oss-20b:free",
+    "llama3.1-8b",
+    "llama-3.3-70b",
+    "qwen-3-32b",
+    "open-mistral-nemo",
+    "glm-4-flash",
+    "glm-4.5-flash",
 ];
 
 /// Insert curated model catalog rows into the models table so that
@@ -329,6 +366,9 @@ pub const RETIRED_UPSTREAM_IDS: &[&str] = &[
 /// avoid overwriting rows already populated by provider discovery.
 pub async fn seed_curated_models(db: &sqlx::SqlitePool) {
     let catalog = curated_catalog();
+    let Ok(mut tx) = db.begin().await else {
+        return;
+    };
     for model in &catalog {
         let supports_chat = model
             .endpoint_compatibility
@@ -367,7 +407,8 @@ pub async fn seed_curated_models(db: &sqlx::SqlitePool) {
         .bind(supports_embeddings)
         .bind(supports_vision)
         .bind(intelligence_metadata.to_string())
-        .execute(db)
+        .execute(&mut *tx)
         .await;
     }
+    let _ = tx.commit().await;
 }

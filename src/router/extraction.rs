@@ -2,7 +2,6 @@
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub const MAX_INPUT_BYTES: usize = 32 * 1024;
@@ -73,7 +72,7 @@ impl<'de> Deserialize<'de> for ReviewedRecipe {
         let Wire { json, sha256 } = Wire::deserialize(deserializer)?;
         let compiled =
             CompiledRecipe::compile(json.as_bytes()).map_err(serde::de::Error::custom)?;
-        if format!("{:x}", Sha256::digest(json.as_bytes())) != sha256 {
+        if crate::util::sha256_hex(json.as_bytes()) != sha256 {
             return Err(serde::de::Error::custom("reviewed recipe SHA-256 mismatch"));
         }
         Ok(Self {

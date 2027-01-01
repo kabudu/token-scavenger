@@ -14,7 +14,8 @@
 //! - Warm model catalog rendering
 //! - Large-catalog route planning
 
-use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use std::hint::black_box;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 
@@ -110,21 +111,24 @@ mod route_plan {
             });
         });
 
+        let large_registry = tokenscavenger::providers::registry::ProviderRegistry::new();
+        let mut large_config = tokenscavenger::config::schema::Config::default();
+        rt.block_on(async {
+            for i in 0..1_000 {
+                let id = format!("bench-{i}");
+                large_config.routing.provider_order.push(id.clone());
+                large_registry
+                    .register(Arc::new(BenchAdapter(Box::leak(id.into_boxed_str()))))
+                    .await;
+            }
+        });
+        let large_policy = tokenscavenger::router::policy::RoutePolicy::from_config(&large_config);
+
         c.bench_function("route_plan_large_catalog_1000", |b| {
             b.to_async(&rt).iter(|| async {
-                let registry = tokenscavenger::providers::registry::ProviderRegistry::new();
-                let mut config = tokenscavenger::config::schema::Config::default();
-                for i in 0..1_000 {
-                    let id = format!("bench-{i}");
-                    config.routing.provider_order.push(id.clone());
-                    registry
-                        .register(Arc::new(BenchAdapter(Box::leak(id.into_boxed_str()))))
-                        .await;
-                }
-                let policy = tokenscavenger::router::policy::RoutePolicy::from_config(&config);
                 let plan = tokenscavenger::router::selection::build_attempt_plan(
-                    &policy,
-                    &registry,
+                    &large_policy,
+                    &large_registry,
                     "bench-model",
                     tokenscavenger::providers::traits::EndpointKind::ChatCompletions,
                 )
@@ -148,21 +152,51 @@ mod proxy_overhead {
                 }))
             });
         });
+
+        let warm_state = rt.block_on(async {
+            let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+            sqlx::migrate!("src/db/migrations")
+                .run(&pool)
+                .await
+                .unwrap();
+            tokenscavenger::app::state::AppState::new(
+                tokenscavenger::config::schema::Config::default(),
+                pool,
+                Default::default(),
+                tokio::sync::broadcast::channel(1).0,
+            )
+        });
         c.bench_function("warm_models_catalog_render", |b| {
             b.to_async(&rt).iter(|| async {
-                let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-                sqlx::migrate!("src/db/migrations")
-                    .run(&pool)
-                    .await
-                    .unwrap();
-                let state = tokenscavenger::app::state::AppState::new(
-                    tokenscavenger::config::schema::Config::default(),
-                    pool,
-                    Default::default(),
-                    tokio::sync::broadcast::channel(1).0,
-                );
-                black_box(tokenscavenger::discovery::merge::build_model_list(&state).await);
+                black_box(tokenscavenger::discovery::merge::build_model_list(&warm_state).await);
             });
+        });
+
+        let large_request = tokenscavenger::api::openai::chat::NormalizedChatRequest {
+            model: "chat:default".into(),
+            messages: (0..50)
+                .map(|i| tokenscavenger::api::openai::chat::ChatMessage {
+                    role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                    content: Some(serde_json::Value::String("a".repeat(2048))),
+                    name: None,
+                    tool_calls: None,
+                    tool_call_id: None,
+                })
+                .collect(),
+            temperature: Some(0.2),
+            top_p: None,
+            max_tokens: Some(1024),
+            stream: true,
+            stop: None,
+            presence_penalty: None,
+            frequency_penalty: None,
+            user: None,
+            response_format: None,
+            tools: None,
+            tool_choice: None,
+        };
+        c.bench_function("prompt_size_hint_large_agent_context", |b| {
+            b.iter(|| black_box(large_request.prompt_size_hint()));
         });
     }
 }
@@ -360,42 +394,60 @@ mod model_groups {
 
 mod sqlite_write {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     pub fn bench(c: &mut Criterion) {
         let rt = Runtime::new().unwrap();
+        let pool = rt.block_on(async {
+            let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+            sqlx::migrate!("src/db/migrations")
+                .run(&pool)
+                .await
+                .unwrap();
+            pool
+        });
+        let seq = AtomicU64::new(0);
 
         let mut group = c.benchmark_group("sqlite_write");
         for batch_size in [1, 10, 100].iter() {
-            group.bench_with_input(BenchmarkId::new("usage_events_insert", batch_size), batch_size, |b, &n| {
-                b.to_async(&rt).iter(|| async {
-                    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-                    sqlx::migrate!("src/db/migrations").run(&pool).await.unwrap();
+            group.bench_with_input(
+                BenchmarkId::new("usage_events_insert", batch_size),
+                batch_size,
+                |b, &n| {
+                    b.to_async(&rt).iter(|| async {
+                        let mut tx = pool.begin().await.unwrap();
+                        for _ in 0..n {
+                            let id = seq.fetch_add(1, Ordering::Relaxed);
+                            let req_id = format!("req-{id}");
+                            sqlx::query(
+                                "INSERT INTO request_log (request_id, endpoint_kind, status) VALUES (?, ?, ?)"
+                            )
+                            .bind(&req_id)
+                            .bind("chat")
+                            .bind("success")
+                            .execute(&mut *tx)
+                            .await
+                            .unwrap();
 
-                    for i in 0..n {
-                        sqlx::query(
-                            "INSERT INTO request_log (request_id, endpoint_kind, status) VALUES (?, ?, ?)"
-                        )
-                        .bind(format!("req-{}", i))
-                        .bind("chat")
-                        .bind("success")
-                        .execute(&pool).await.unwrap();
-
-                        sqlx::query(
-                            "INSERT INTO usage_events (request_id, provider_id, model_id, input_tokens, output_tokens, estimated_cost_usd, free_tier) VALUES (?, ?, ?, ?, ?, ?, ?)"
-                        )
-                        .bind(format!("req-{}", i))
-                        .bind("groq")
-                        .bind("llama3-70b")
-                        .bind(100i64)
-                        .bind(50i64)
-                        .bind(0.0f64)
-                        .bind(true)
-                        .execute(&pool).await.unwrap();
-                    }
-
-                    black_box(());
-                });
-            });
+                            sqlx::query(
+                                "INSERT INTO usage_events (request_id, provider_id, model_id, input_tokens, output_tokens, estimated_cost_usd, free_tier) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                            )
+                            .bind(&req_id)
+                            .bind("groq")
+                            .bind("llama3-70b")
+                            .bind(100i64)
+                            .bind(50i64)
+                            .bind(0.0f64)
+                            .bind(true)
+                            .execute(&mut *tx)
+                            .await
+                            .unwrap();
+                        }
+                        tx.commit().await.unwrap();
+                        black_box(());
+                    });
+                },
+            );
         }
         group.finish();
     }
@@ -411,18 +463,24 @@ mod health {
 
     pub fn bench(c: &mut Criterion) {
         let rt = Runtime::new().unwrap();
+        let state = rt.block_on(async {
+            let config = Config::default();
+            let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+            sqlx::migrate!("src/db/migrations")
+                .run(&pool)
+                .await
+                .unwrap();
+            AppState::new(
+                config,
+                pool,
+                Default::default(),
+                tokio::sync::broadcast::channel(1).0,
+            )
+        });
 
         c.bench_function("health_record_failure", |b| {
             b.to_async(&rt).iter(|| async {
-                let config = Config::default();
-                let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-                let state = AppState::new(
-                    config,
-                    pool,
-                    Default::default(),
-                    tokio::sync::broadcast::channel(1).0,
-                );
-                for _ in 0..100 {
+                for _ in 0..10 {
                     tokenscavenger::resilience::health::record_failure(
                         black_box(&state),
                         black_box("test-provider"),

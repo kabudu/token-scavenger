@@ -1,9 +1,10 @@
 use crate::config::schema::Config;
-use aes_gcm::aead::rand_core::RngCore;
-use aes_gcm::aead::{Aead, KeyInit, OsRng};
+use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rand::TryRng;
+use rand::rngs::SysRng;
 use sha2::{Digest, Sha256};
 
 const PREFIX: &str = "tsenc:v1:";
@@ -48,10 +49,12 @@ fn encrypt_string(value: &mut String, key_env: &str) -> Result<(), CredentialCry
     let key = key_from_env(key_env)?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| CredentialCryptoError::InvalidKey)?;
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    SysRng
+        .try_fill_bytes(&mut nonce_bytes)
+        .map_err(|error| CredentialCryptoError::Random(error.to_string()))?;
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
-        .encrypt(nonce, value.as_bytes())
+        .encrypt(&nonce, value.as_bytes())
         .map_err(|_| CredentialCryptoError::Encrypt)?;
     *value = format!(
         "{PREFIX}{}:{}",
@@ -69,19 +72,19 @@ fn decrypt_string(value: &mut String, key_env: &str) -> Result<(), CredentialCry
     let (nonce, ciphertext) = encoded
         .split_once(':')
         .ok_or(CredentialCryptoError::MalformedCiphertext)?;
-    let nonce = URL_SAFE_NO_PAD
+    let nonce: [u8; 12] = URL_SAFE_NO_PAD
         .decode(nonce)
+        .map_err(|_| CredentialCryptoError::MalformedCiphertext)?
+        .try_into()
         .map_err(|_| CredentialCryptoError::MalformedCiphertext)?;
-    if nonce.len() != 12 {
-        return Err(CredentialCryptoError::MalformedCiphertext);
-    }
     let ciphertext = URL_SAFE_NO_PAD
         .decode(ciphertext)
         .map_err(|_| CredentialCryptoError::MalformedCiphertext)?;
     let key = key_from_env(key_env)?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| CredentialCryptoError::InvalidKey)?;
+    let nonce = Nonce::from(nonce);
     let plaintext = cipher
-        .decrypt(Nonce::from_slice(&nonce), ciphertext.as_ref())
+        .decrypt(&nonce, ciphertext.as_ref())
         .map_err(|_| CredentialCryptoError::Decrypt)?;
     *value = String::from_utf8(plaintext).map_err(|_| CredentialCryptoError::Decrypt)?;
     Ok(())

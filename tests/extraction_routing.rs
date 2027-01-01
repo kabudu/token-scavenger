@@ -3,7 +3,6 @@
 mod common;
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::sync::atomic::Ordering;
 use tokenscavenger::app::{startup::build_router, state::AppState};
 use tokenscavenger::config::schema::{Config, ProviderConfig};
@@ -91,7 +90,7 @@ async fn compiled_extraction_and_fallback_share_public_chat_contract() {
         "routes": {
             (GROUP): {
                 "project_ids": ["inventory", "blocked"],
-                "recipe": {"json":recipe,"sha256":format!("{:x}",Sha256::digest(recipe.as_bytes()))}
+                "recipe": {"json":recipe,"sha256":tokenscavenger::util::sha256_hex(recipe.as_bytes())}
             }
         }
     }))
@@ -653,7 +652,7 @@ async fn binary_reads_recipe_and_falls_back_after_template_change_and_restart() 
         "enabled": true,
         "routes": {
             (GROUP): {"project_ids": ["inventory"], "recipe": {
-                "json": recipe, "sha256": format!("{:x}", Sha256::digest(recipe.as_bytes()))
+                "json": recipe, "sha256": tokenscavenger::util::sha256_hex(recipe.as_bytes())
             }}
         }
     }))

@@ -1,11 +1,10 @@
-//! All provider adapter stubs with correct API details.
+//! Built-in provider adapters sharing standard OpenAI-compatible or custom HTTP wiring.
 //!
-//! The adapters are organized into categories:
-//! - OpenAI-compatible: OpenRouter, Cerebras, NVIDIA, Mistral, GitHub Models, HuggingFace, SiliconFlow, DeepSeek, xAI
-//! - Semi-compatible: ZAI/Zhipu (different base path)
-//! - Non-OpenAI: Cloudflare (has both), Cohere (v2/chat format)
-//!
-//! All use `openai_compat_adapter!` macro from the shared module.
+//! Standard OpenAI-compatible providers are declared with `openai_compat_provider!`
+//! to keep capabilities, base URLs, and discovery behavior declarative without
+//! duplicating trait boilerplate. Providers with custom protocols or request headers
+//! (`OpenRouterAdapter`, `ZaiAdapter`, `CohereAdapter`) implement `ProviderAdapter`
+//! directly.
 
 use crate::api::openai::chat::{NormalizedChatRequest, ProviderChatResponse, ProviderUsage};
 use crate::api::openai::embeddings::{NormalizedEmbeddingsRequest, ProviderEmbeddingsResponse};
@@ -19,15 +18,326 @@ use async_trait::async_trait;
 use reqwest::header::HeaderMap;
 use url::Url;
 
+/// Declarative generator for standard Bearer-authenticated OpenAI-compatible providers.
+macro_rules! openai_compat_provider {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident {
+            id: $id:expr,
+            display_name: $display:expr,
+            default_base_url: $base_url:expr,
+            supports_embeddings_endpoint: $supports_embeddings_endpoint:expr,
+            embeddings_error: $embeddings_error:expr,
+            discover: $discover_mode:ident,
+            capabilities: {
+                has_quirks: $has_quirks:expr,
+                quirks: [$($quirk:expr),* $(,)?],
+                supports_tools: $supports_tools:expr,
+                supports_json_mode: $supports_json_mode:expr,
+                supports_vision: $supports_vision:expr,
+                docs_url: $docs_url:expr,
+            },
+        }
+    ) => {
+        $(#[$meta])*
+        pub struct $name;
+
+        #[async_trait]
+        impl ProviderAdapter for $name {
+            fn provider_id(&self) -> &'static str {
+                $id
+            }
+            fn display_name(&self) -> &'static str {
+                $display
+            }
+            fn supports_endpoint(&self, kind: &EndpointKind) -> bool {
+                match kind {
+                    EndpointKind::ChatCompletions | EndpointKind::ModelList => true,
+                    EndpointKind::Embeddings => $supports_embeddings_endpoint,
+                }
+            }
+            fn auth_kind(&self) -> AuthKind {
+                AuthKind::Bearer
+            }
+            fn capabilities(&self) -> ProviderCapabilities {
+                ProviderCapabilities {
+                    openai_compatible: true,
+                    has_quirks: $has_quirks,
+                    quirks: vec![$($quirk.into()),*],
+                    supports_streaming: true,
+                    supports_tools: $supports_tools,
+                    supports_json_mode: $supports_json_mode,
+                    supports_vision: $supports_vision,
+                    docs_url: Some($docs_url.into()),
+                }
+            }
+            fn base_url(&self, config: &ProviderConfig) -> Url {
+                shared::provider_base_url($id, config, $base_url)
+            }
+            fn default_headers(&self, config: &ProviderConfig) -> HeaderMap {
+                bearer_auth(config)
+            }
+            async fn discover_models(
+                &self,
+                ctx: &ProviderContext,
+            ) -> Result<Vec<DiscoveredModel>, ProviderError> {
+                openai_compat_provider!(@discover $discover_mode, ctx, $id)
+            }
+            async fn chat_completions(
+                &self,
+                ctx: &ProviderContext,
+                request: NormalizedChatRequest,
+            ) -> Result<ProviderChatResponse, ProviderError> {
+                shared::openai_chat_completions(ctx, request, $id).await
+            }
+            async fn embeddings(
+                &self,
+                _ctx: &ProviderContext,
+                _request: NormalizedEmbeddingsRequest,
+            ) -> Result<ProviderEmbeddingsResponse, ProviderError> {
+                Err(ProviderError::UnsupportedFeature($embeddings_error.into()))
+            }
+            async fn stream_chat_completions(
+                &self,
+                ctx: &ProviderContext,
+                request: NormalizedChatRequest,
+                tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
+            ) -> Result<(), ProviderError> {
+                shared::openai_stream_completions(ctx, request, $id, tx).await
+            }
+        }
+    };
+    (@discover openai_free, $ctx:expr, $id:expr) => {
+        shared::openai_discover_models($ctx, $id).await
+    };
+    (@discover openai_paid, $ctx:expr, $id:expr) => {{
+        let mut models = shared::openai_discover_models($ctx, $id).await?;
+        for model in &mut models {
+            model.free_tier = false;
+        }
+        Ok(models)
+    }};
+    (@discover curated_only, $ctx:expr, $_id:expr) => {{
+        let _ = $ctx;
+        Ok(vec![])
+    }};
+}
+
 // ============================================================================
-// OPENAI-COMPATIBLE PROVIDERS (use shared openai_chat_completions helper)
+// STANDARD OPENAI-COMPATIBLE PROVIDERS
+// ============================================================================
+
+openai_compat_provider! {
+    /// Cerebras — OpenAI-compatible free inference.
+    pub struct CerebrasAdapter {
+        id: "cerebras",
+        display_name: "Cerebras",
+        default_base_url: "https://api.cerebras.ai/v1",
+        supports_embeddings_endpoint: false,
+        embeddings_error: "Cerebras does not support embeddings",
+        discover: openai_free,
+        capabilities: {
+            has_quirks: true,
+            quirks: [
+                "Response includes extra time_info field",
+                "Rate limits per model: 30 RPM / 64K TPM",
+            ],
+            supports_tools: true,
+            supports_json_mode: true,
+            supports_vision: false,
+            docs_url: "https://inference-docs.cerebras.ai",
+        },
+    }
+}
+
+openai_compat_provider! {
+    /// NVIDIA NIM — OpenAI-compatible inference at build.nvidia.com.
+    pub struct NvidiaAdapter {
+        id: "nvidia",
+        display_name: "NVIDIA NIM",
+        default_base_url: "https://integrate.api.nvidia.com/v1",
+        supports_embeddings_endpoint: false,
+        embeddings_error: "NVIDIA does not support embeddings",
+        discover: openai_free,
+        capabilities: {
+            has_quirks: true,
+            quirks: [
+                "Model format: author/model-name e.g. meta/llama-3.1-8b-instruct",
+            ],
+            supports_tools: true,
+            supports_json_mode: true,
+            supports_vision: true,
+            docs_url: "https://build.nvidia.com/docs",
+        },
+    }
+}
+
+openai_compat_provider! {
+    /// Mistral AI — OpenAI-compatible inference.
+    pub struct MistralAdapter {
+        id: "mistral",
+        display_name: "Mistral AI",
+        default_base_url: "https://api.mistral.ai/v1",
+        supports_embeddings_endpoint: false,
+        embeddings_error: "Mistral embeddings not implemented",
+        discover: openai_free,
+        capabilities: {
+            has_quirks: false,
+            quirks: [],
+            supports_tools: true,
+            supports_json_mode: true,
+            supports_vision: true,
+            docs_url: "https://docs.mistral.ai",
+        },
+    }
+}
+
+openai_compat_provider! {
+    /// SiliconFlow — OpenAI-compatible inference.
+    pub struct SiliconFlowAdapter {
+        id: "siliconflow",
+        display_name: "SiliconFlow",
+        default_base_url: "https://api.siliconflow.cn/v1",
+        supports_embeddings_endpoint: true,
+        embeddings_error: "SiliconFlow embeddings not implemented",
+        discover: openai_free,
+        capabilities: {
+            has_quirks: false,
+            quirks: [],
+            supports_tools: true,
+            supports_json_mode: true,
+            supports_vision: true,
+            docs_url: "https://docs.siliconflow.cn",
+        },
+    }
+}
+
+openai_compat_provider! {
+    /// Cloudflare Workers AI — OpenAI-compatible endpoint (account ID in base_url).
+    pub struct CloudflareAdapter {
+        id: "cloudflare",
+        display_name: "Cloudflare Workers AI",
+        default_base_url: "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1",
+        supports_embeddings_endpoint: false,
+        embeddings_error: "Cloudflare embeddings not implemented",
+        discover: curated_only,
+        capabilities: {
+            has_quirks: true,
+            quirks: [
+                "Base URL must include account_id",
+                "Free tier: 10k neurons/day",
+                "Rate limit: 300 req/min for text gen",
+            ],
+            supports_tools: false,
+            supports_json_mode: false,
+            supports_vision: false,
+            docs_url: "https://developers.cloudflare.com/workers-ai",
+        },
+    }
+}
+
+openai_compat_provider! {
+    /// GitHub Models (via models.inference.ai.azure.com).
+    pub struct GitHubModelsAdapter {
+        id: "github-models",
+        display_name: "GitHub Models",
+        default_base_url: "https://models.inference.ai.azure.com",
+        supports_embeddings_endpoint: false,
+        embeddings_error: "GitHub Models embeddings not implemented",
+        discover: curated_only,
+        capabilities: {
+            has_quirks: true,
+            quirks: [
+                "Uses GitHub PAT (models:read scope) as Bearer token",
+                "Free tier: 15 req/min low, 10 req/min high",
+                "Model format: author/model (e.g. openai/gpt-4o-mini)",
+            ],
+            supports_tools: true,
+            supports_json_mode: true,
+            supports_vision: true,
+            docs_url: "https://docs.github.com/en/github-models",
+        },
+    }
+}
+
+openai_compat_provider! {
+    /// HuggingFace Serverless Inference API.
+    pub struct HuggingFaceAdapter {
+        id: "huggingface",
+        display_name: "HuggingFace",
+        default_base_url: "https://api-inference.huggingface.co/v1",
+        supports_embeddings_endpoint: false,
+        embeddings_error: "HuggingFace embeddings not implemented",
+        discover: curated_only,
+        capabilities: {
+            has_quirks: true,
+            quirks: [
+                "Rate limit: 1000 req/day free, 20000 req/day PRO",
+                "Model format: author/model-id",
+                "CPU inference for most models",
+            ],
+            supports_tools: false,
+            supports_json_mode: false,
+            supports_vision: false,
+            docs_url: "https://huggingface.co/docs/api-inference",
+        },
+    }
+}
+
+openai_compat_provider! {
+    /// DeepSeek — OpenAI-compatible paid fallback inference.
+    pub struct DeepSeekAdapter {
+        id: "deepseek",
+        display_name: "DeepSeek",
+        default_base_url: "https://api.deepseek.com",
+        supports_embeddings_endpoint: false,
+        embeddings_error: "DeepSeek does not support embeddings in TokenScavenger",
+        discover: openai_paid,
+        capabilities: {
+            has_quirks: true,
+            quirks: [
+                "OpenAI-compatible base URL omits /v1 by default",
+                "deepseek-chat and deepseek-reasoner are legacy compatibility aliases",
+            ],
+            supports_tools: true,
+            supports_json_mode: true,
+            supports_vision: false,
+            docs_url: "https://api-docs.deepseek.com/",
+        },
+    }
+}
+
+openai_compat_provider! {
+    /// xAI — OpenAI-compatible paid fallback inference for Grok models.
+    pub struct XaiAdapter {
+        id: "xai",
+        display_name: "xAI (Grok)",
+        default_base_url: "https://api.x.ai/v1",
+        supports_embeddings_endpoint: false,
+        embeddings_error: "xAI does not support embeddings in TokenScavenger",
+        discover: openai_paid,
+        capabilities: {
+            has_quirks: true,
+            quirks: [
+                "Chat completions are a legacy-compatible endpoint; new xAI features may appear on Responses first",
+                "Reasoning models reject some classic chat parameters such as stop or penalties",
+            ],
+            supports_tools: true,
+            supports_json_mode: true,
+            supports_vision: true,
+            docs_url: "https://docs.x.ai/docs/api-reference",
+        },
+    }
+}
+
+// ============================================================================
+// CUSTOM-DISCOVERY / CUSTOM-PROTOCOL PROVIDERS
 // ============================================================================
 
 /// OpenRouter - free models via `openrouter/free` or a `:free` suffix
 /// Base: https://openrouter.ai/api/v1
 /// Auth: Bearer token
 /// Extra headers: HTTP-Referer, X-Title (optional, for rankings)
-/// Free models: `openrouter/free` or any ID with a `:free` suffix
 pub struct OpenRouterAdapter;
 
 #[async_trait]
@@ -151,7 +461,7 @@ impl ProviderAdapter for OpenRouterAdapter {
         request: NormalizedChatRequest,
         tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
     ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "openrouter", tx).await
+        shared::openai_stream_completions(ctx, request, "openrouter", tx).await
     }
 }
 
@@ -172,239 +482,9 @@ fn is_openrouter_free_model(id: &str, pricing: Option<&serde_json::Value>) -> bo
     }
 }
 
-/// Cerebras — OpenAI-compatible free inference
-/// Base: https://api.cerebras.ai/v1
-/// Auth: Bearer token
-/// Note: Response includes extra `time_info` field
-pub struct CerebrasAdapter;
-
-#[async_trait]
-impl ProviderAdapter for CerebrasAdapter {
-    fn provider_id(&self) -> &'static str {
-        "cerebras"
-    }
-    fn display_name(&self) -> &'static str {
-        "Cerebras"
-    }
-    fn supports_endpoint(&self, kind: &EndpointKind) -> bool {
-        matches!(
-            kind,
-            EndpointKind::ChatCompletions | EndpointKind::ModelList
-        )
-    }
-    fn auth_kind(&self) -> AuthKind {
-        AuthKind::Bearer
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            openai_compatible: true,
-            has_quirks: true,
-            quirks: vec![
-                "Response includes extra time_info field".into(),
-                "Rate limits per model: 30 RPM / 64K TPM".into(),
-            ],
-            supports_streaming: true,
-            supports_tools: true,
-            supports_json_mode: true,
-            supports_vision: false,
-            docs_url: Some("https://inference-docs.cerebras.ai".into()),
-        }
-    }
-    fn base_url(&self, config: &ProviderConfig) -> Url {
-        shared::provider_base_url("cerebras", config, "https://api.cerebras.ai/v1")
-    }
-    fn default_headers(&self, config: &ProviderConfig) -> HeaderMap {
-        bearer_auth(config)
-    }
-    async fn discover_models(
-        &self,
-        ctx: &ProviderContext,
-    ) -> Result<Vec<DiscoveredModel>, ProviderError> {
-        shared::openai_discover_models(ctx, "cerebras").await
-    }
-    async fn chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-    ) -> Result<ProviderChatResponse, ProviderError> {
-        shared::openai_chat_completions(ctx, request, "cerebras").await
-    }
-    async fn embeddings(
-        &self,
-        _ctx: &ProviderContext,
-        _request: NormalizedEmbeddingsRequest,
-    ) -> Result<ProviderEmbeddingsResponse, ProviderError> {
-        Err(ProviderError::UnsupportedFeature(
-            "Cerebras does not support embeddings".into(),
-        ))
-    }
-
-    async fn stream_chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-        tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
-    ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "cerebras", tx).await
-    }
-}
-
-/// NVIDIA NIM — OpenAI-compatible inference at build.nvidia.com
-/// Base: https://integrate.api.nvidia.com/v1
-/// Auth: Bearer token
-/// Model format: `author/model-name` (e.g., `meta/llama-3.1-8b-instruct`)
-pub struct NvidiaAdapter;
-
-#[async_trait]
-impl ProviderAdapter for NvidiaAdapter {
-    fn provider_id(&self) -> &'static str {
-        "nvidia"
-    }
-    fn display_name(&self) -> &'static str {
-        "NVIDIA NIM"
-    }
-    fn supports_endpoint(&self, kind: &EndpointKind) -> bool {
-        matches!(
-            kind,
-            EndpointKind::ChatCompletions | EndpointKind::ModelList
-        )
-    }
-    fn auth_kind(&self) -> AuthKind {
-        AuthKind::Bearer
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            openai_compatible: true,
-            has_quirks: true,
-            quirks: vec!["Model format: author/model-name e.g. meta/llama-3.1-8b-instruct".into()],
-            supports_streaming: true,
-            supports_tools: true,
-            supports_json_mode: true,
-            supports_vision: true,
-            docs_url: Some("https://build.nvidia.com/docs".into()),
-        }
-    }
-    fn base_url(&self, config: &ProviderConfig) -> Url {
-        shared::provider_base_url("nvidia", config, "https://integrate.api.nvidia.com/v1")
-    }
-    fn default_headers(&self, config: &ProviderConfig) -> HeaderMap {
-        bearer_auth(config)
-    }
-    async fn discover_models(
-        &self,
-        ctx: &ProviderContext,
-    ) -> Result<Vec<DiscoveredModel>, ProviderError> {
-        shared::openai_discover_models(ctx, "nvidia").await
-    }
-    async fn chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-    ) -> Result<ProviderChatResponse, ProviderError> {
-        shared::openai_chat_completions(ctx, request, "nvidia").await
-    }
-    async fn embeddings(
-        &self,
-        _ctx: &ProviderContext,
-        _request: NormalizedEmbeddingsRequest,
-    ) -> Result<ProviderEmbeddingsResponse, ProviderError> {
-        Err(ProviderError::UnsupportedFeature(
-            "NVIDIA does not support embeddings".into(),
-        ))
-    }
-
-    async fn stream_chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-        tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
-    ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "nvidia", tx).await
-    }
-}
-
-/// Mistral AI — OpenAI-compatible
-/// Base: https://api.mistral.ai/v1
-/// Auth: Bearer token
-/// Models: mistral-large-latest, open-mistral-nemo, ministral-8b-latest, etc.
-pub struct MistralAdapter;
-
-#[async_trait]
-impl ProviderAdapter for MistralAdapter {
-    fn provider_id(&self) -> &'static str {
-        "mistral"
-    }
-    fn display_name(&self) -> &'static str {
-        "Mistral AI"
-    }
-    fn supports_endpoint(&self, kind: &EndpointKind) -> bool {
-        matches!(
-            kind,
-            EndpointKind::ChatCompletions | EndpointKind::ModelList
-        )
-    }
-    fn auth_kind(&self) -> AuthKind {
-        AuthKind::Bearer
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            openai_compatible: true,
-            has_quirks: false,
-            quirks: vec![],
-            supports_streaming: true,
-            supports_tools: true,
-            supports_json_mode: true,
-            supports_vision: true,
-            docs_url: Some("https://docs.mistral.ai".into()),
-        }
-    }
-    fn base_url(&self, config: &ProviderConfig) -> Url {
-        shared::provider_base_url("mistral", config, "https://api.mistral.ai/v1")
-    }
-    fn default_headers(&self, config: &ProviderConfig) -> HeaderMap {
-        bearer_auth(config)
-    }
-    async fn discover_models(
-        &self,
-        ctx: &ProviderContext,
-    ) -> Result<Vec<DiscoveredModel>, ProviderError> {
-        shared::openai_discover_models(ctx, "mistral").await
-    }
-    async fn chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-    ) -> Result<ProviderChatResponse, ProviderError> {
-        shared::openai_chat_completions(ctx, request, "mistral").await
-    }
-    async fn embeddings(
-        &self,
-        _ctx: &ProviderContext,
-        _request: NormalizedEmbeddingsRequest,
-    ) -> Result<ProviderEmbeddingsResponse, ProviderError> {
-        Err(ProviderError::UnsupportedFeature(
-            "Mistral embeddings not implemented".into(),
-        ))
-    }
-
-    async fn stream_chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-        tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
-    ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "mistral", tx).await
-    }
-}
-
-// ============================================================================
-// SPECIAL PATH PROVIDERS
-// ============================================================================
-
 /// Zhipu AI / Z AI — mostly OpenAI-compatible but path is /api/paas/v4/
 /// Base: https://open.bigmodel.cn/api/paas/v4
 /// Auth: Bearer token
-/// Models: glm-5.1, glm-4.7-flash, glm-4-flash (free), etc.
 pub struct ZaiAdapter;
 
 #[async_trait]
@@ -483,8 +563,6 @@ impl ProviderAdapter for ZaiAdapter {
         ctx: &ProviderContext,
         request: NormalizedChatRequest,
     ) -> Result<ProviderChatResponse, ProviderError> {
-        // ZAI uses same format but different path: /api/paas/v4/chat/completions
-        // The base URL already includes the /api/paas/v4 prefix
         shared::openai_chat_completions(ctx, request, "zai").await
     }
     async fn embeddings(
@@ -503,508 +581,9 @@ impl ProviderAdapter for ZaiAdapter {
         request: NormalizedChatRequest,
         tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
     ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "zai", tx).await
+        shared::openai_stream_completions(ctx, request, "zai", tx).await
     }
 }
-
-/// SiliconFlow — fully OpenAI-compatible
-/// Base: https://api.siliconflow.cn/v1
-/// Auth: Bearer token
-/// Free models: standard model IDs; paid models prefixed with Pro/
-pub struct SiliconFlowAdapter;
-
-#[async_trait]
-impl ProviderAdapter for SiliconFlowAdapter {
-    fn provider_id(&self) -> &'static str {
-        "siliconflow"
-    }
-    fn display_name(&self) -> &'static str {
-        "SiliconFlow"
-    }
-    fn supports_endpoint(&self, kind: &EndpointKind) -> bool {
-        matches!(
-            kind,
-            EndpointKind::ChatCompletions | EndpointKind::ModelList | EndpointKind::Embeddings
-        )
-    }
-    fn auth_kind(&self) -> AuthKind {
-        AuthKind::Bearer
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            openai_compatible: true,
-            has_quirks: false,
-            quirks: vec![],
-            supports_streaming: true,
-            supports_tools: true,
-            supports_json_mode: true,
-            supports_vision: true,
-            docs_url: Some("https://docs.siliconflow.cn".into()),
-        }
-    }
-    fn base_url(&self, config: &ProviderConfig) -> Url {
-        config
-            .base_url
-            .as_ref()
-            .map(|u| u.parse().unwrap())
-            .unwrap_or_else(|| "https://api.siliconflow.cn/v1".parse().unwrap())
-    }
-    fn default_headers(&self, config: &ProviderConfig) -> HeaderMap {
-        bearer_auth(config)
-    }
-    async fn discover_models(
-        &self,
-        ctx: &ProviderContext,
-    ) -> Result<Vec<DiscoveredModel>, ProviderError> {
-        shared::openai_discover_models(ctx, "siliconflow").await
-    }
-    async fn chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-    ) -> Result<ProviderChatResponse, ProviderError> {
-        shared::openai_chat_completions(ctx, request, "siliconflow").await
-    }
-    async fn embeddings(
-        &self,
-        _ctx: &ProviderContext,
-        _request: NormalizedEmbeddingsRequest,
-    ) -> Result<ProviderEmbeddingsResponse, ProviderError> {
-        Err(ProviderError::UnsupportedFeature(
-            "SiliconFlow embeddings not implemented".into(),
-        ))
-    }
-
-    async fn stream_chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-        tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
-    ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "siliconflow", tx).await
-    }
-}
-
-// ============================================================================
-// CLOUD-SPECIFIC PROVIDERS
-// ============================================================================
-
-/// Cloudflare Workers AI
-/// Base: https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1 (OpenAI-compatible)
-/// Or native: /run/{model_name}
-/// Auth: Bearer token
-/// Also supports standard /v1/chat/completions at the same base
-/// Account ID should be configured in base_url
-pub struct CloudflareAdapter;
-
-#[async_trait]
-impl ProviderAdapter for CloudflareAdapter {
-    fn provider_id(&self) -> &'static str {
-        "cloudflare"
-    }
-    fn display_name(&self) -> &'static str {
-        "Cloudflare Workers AI"
-    }
-    fn supports_endpoint(&self, kind: &EndpointKind) -> bool {
-        matches!(
-            kind,
-            EndpointKind::ChatCompletions | EndpointKind::ModelList
-        )
-    }
-    fn auth_kind(&self) -> AuthKind {
-        AuthKind::Bearer
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            openai_compatible: true,
-            has_quirks: true,
-            quirks: vec![
-                "Base URL must include account_id".into(),
-                "Free tier: 10k neurons/day".into(),
-                "Rate limit: 300 req/min for text gen".into(),
-            ],
-            supports_streaming: true,
-            supports_tools: false,
-            supports_json_mode: false,
-            supports_vision: false,
-            docs_url: Some("https://developers.cloudflare.com/workers-ai".into()),
-        }
-    }
-    fn base_url(&self, config: &ProviderConfig) -> Url {
-        shared::provider_base_url(
-            "cloudflare",
-            config,
-            "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/v1",
-        )
-    }
-    fn default_headers(&self, config: &ProviderConfig) -> HeaderMap {
-        bearer_auth(config)
-    }
-    async fn discover_models(
-        &self,
-        _ctx: &ProviderContext,
-    ) -> Result<Vec<DiscoveredModel>, ProviderError> {
-        Ok(vec![]) // Uses curated catalog for MVP
-    }
-    async fn chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-    ) -> Result<ProviderChatResponse, ProviderError> {
-        // Cloudflare supports OpenAI-compatible /v1/chat/completions
-        shared::openai_chat_completions(ctx, request, "cloudflare").await
-    }
-    async fn embeddings(
-        &self,
-        _ctx: &ProviderContext,
-        _request: NormalizedEmbeddingsRequest,
-    ) -> Result<ProviderEmbeddingsResponse, ProviderError> {
-        Err(ProviderError::UnsupportedFeature(
-            "Cloudflare embeddings not implemented".into(),
-        ))
-    }
-
-    async fn stream_chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-        tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
-    ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "cloudflare", tx).await
-    }
-}
-
-// ============================================================================
-// GITHUB MODELS — has both its own REST API and OpenAI-compatible endpoint
-// ============================================================================
-
-/// GitHub Models (via models.inference.ai.azure.com)
-/// Fully OpenAI-compatible
-/// Auth: Bearer token with GitHub PAT (requires models:read scope)
-pub struct GitHubModelsAdapter;
-
-#[async_trait]
-impl ProviderAdapter for GitHubModelsAdapter {
-    fn provider_id(&self) -> &'static str {
-        "github-models"
-    }
-    fn display_name(&self) -> &'static str {
-        "GitHub Models"
-    }
-    fn supports_endpoint(&self, kind: &EndpointKind) -> bool {
-        matches!(
-            kind,
-            EndpointKind::ChatCompletions | EndpointKind::ModelList
-        )
-    }
-    fn auth_kind(&self) -> AuthKind {
-        AuthKind::Bearer
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            openai_compatible: true,
-            has_quirks: true,
-            quirks: vec![
-                "Uses GitHub PAT (models:read scope) as Bearer token".into(),
-                "Free tier: 15 req/min low, 10 req/min high".into(),
-                "Model format: author/model (e.g. openai/gpt-4o-mini)".into(),
-            ],
-            supports_streaming: true,
-            supports_tools: true,
-            supports_json_mode: true,
-            supports_vision: true,
-            docs_url: Some("https://docs.github.com/en/github-models".into()),
-        }
-    }
-    fn base_url(&self, config: &ProviderConfig) -> Url {
-        shared::provider_base_url(
-            "github-models",
-            config,
-            "https://models.inference.ai.azure.com",
-        )
-    }
-    fn default_headers(&self, config: &ProviderConfig) -> HeaderMap {
-        bearer_auth(config)
-    }
-    async fn discover_models(
-        &self,
-        _ctx: &ProviderContext,
-    ) -> Result<Vec<DiscoveredModel>, ProviderError> {
-        Ok(vec![]) // Uses curated catalog for MVP
-    }
-    async fn chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-    ) -> Result<ProviderChatResponse, ProviderError> {
-        shared::openai_chat_completions(ctx, request, "github-models").await
-    }
-    async fn embeddings(
-        &self,
-        _ctx: &ProviderContext,
-        _request: NormalizedEmbeddingsRequest,
-    ) -> Result<ProviderEmbeddingsResponse, ProviderError> {
-        Err(ProviderError::UnsupportedFeature(
-            "GitHub Models embeddings not implemented".into(),
-        ))
-    }
-
-    async fn stream_chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-        tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
-    ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "github-models", tx).await
-    }
-}
-
-/// HuggingFace Serverless Inference API
-/// Has OpenAI-compatible endpoint at /v1/chat/completions
-/// Auth: Bearer token (hf_xxx)
-/// Rate limit: 1000 req/day free tier
-pub struct HuggingFaceAdapter;
-
-#[async_trait]
-impl ProviderAdapter for HuggingFaceAdapter {
-    fn provider_id(&self) -> &'static str {
-        "huggingface"
-    }
-    fn display_name(&self) -> &'static str {
-        "HuggingFace"
-    }
-    fn supports_endpoint(&self, kind: &EndpointKind) -> bool {
-        matches!(
-            kind,
-            EndpointKind::ChatCompletions | EndpointKind::ModelList
-        )
-    }
-    fn auth_kind(&self) -> AuthKind {
-        AuthKind::Bearer
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            openai_compatible: true,
-            has_quirks: true,
-            quirks: vec![
-                "Rate limit: 1000 req/day free, 20000 req/day PRO".into(),
-                "Model format: author/model-id".into(),
-                "CPU inference for most models".into(),
-            ],
-            supports_streaming: true,
-            supports_tools: false,
-            supports_json_mode: false,
-            supports_vision: false,
-            docs_url: Some("https://huggingface.co/docs/api-inference".into()),
-        }
-    }
-    fn base_url(&self, config: &ProviderConfig) -> Url {
-        shared::provider_base_url(
-            "huggingface",
-            config,
-            "https://api-inference.huggingface.co/v1",
-        )
-    }
-    fn default_headers(&self, config: &ProviderConfig) -> HeaderMap {
-        bearer_auth(config)
-    }
-    async fn discover_models(
-        &self,
-        _ctx: &ProviderContext,
-    ) -> Result<Vec<DiscoveredModel>, ProviderError> {
-        Ok(vec![]) // Uses curated catalog for MVP
-    }
-    async fn chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-    ) -> Result<ProviderChatResponse, ProviderError> {
-        shared::openai_chat_completions(ctx, request, "huggingface").await
-    }
-    async fn embeddings(
-        &self,
-        _ctx: &ProviderContext,
-        _request: NormalizedEmbeddingsRequest,
-    ) -> Result<ProviderEmbeddingsResponse, ProviderError> {
-        Err(ProviderError::UnsupportedFeature(
-            "HuggingFace embeddings not implemented".into(),
-        ))
-    }
-
-    async fn stream_chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-        tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
-    ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "huggingface", tx).await
-    }
-}
-
-/// DeepSeek — OpenAI-compatible paid inference
-/// Base: https://api.deepseek.com
-/// Auth: Bearer token
-/// Models: deepseek-v4-flash, deepseek-v4-pro
-pub struct DeepSeekAdapter;
-
-#[async_trait]
-impl ProviderAdapter for DeepSeekAdapter {
-    fn provider_id(&self) -> &'static str {
-        "deepseek"
-    }
-    fn display_name(&self) -> &'static str {
-        "DeepSeek"
-    }
-    fn supports_endpoint(&self, kind: &EndpointKind) -> bool {
-        matches!(
-            kind,
-            EndpointKind::ChatCompletions | EndpointKind::ModelList
-        )
-    }
-    fn auth_kind(&self) -> AuthKind {
-        AuthKind::Bearer
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            openai_compatible: true,
-            has_quirks: true,
-            quirks: vec![
-                "OpenAI-compatible base URL omits /v1 by default".into(),
-                "deepseek-chat and deepseek-reasoner are legacy compatibility aliases".into(),
-            ],
-            supports_streaming: true,
-            supports_tools: true,
-            supports_json_mode: true,
-            supports_vision: false,
-            docs_url: Some("https://api-docs.deepseek.com/".into()),
-        }
-    }
-    fn base_url(&self, config: &ProviderConfig) -> Url {
-        shared::provider_base_url("deepseek", config, "https://api.deepseek.com")
-    }
-    fn default_headers(&self, config: &ProviderConfig) -> HeaderMap {
-        bearer_auth(config)
-    }
-    async fn discover_models(
-        &self,
-        ctx: &ProviderContext,
-    ) -> Result<Vec<DiscoveredModel>, ProviderError> {
-        let mut models = shared::openai_discover_models(ctx, "deepseek").await?;
-        for model in &mut models {
-            model.free_tier = false;
-        }
-        Ok(models)
-    }
-    async fn chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-    ) -> Result<ProviderChatResponse, ProviderError> {
-        shared::openai_chat_completions(ctx, request, "deepseek").await
-    }
-    async fn embeddings(
-        &self,
-        _ctx: &ProviderContext,
-        _request: NormalizedEmbeddingsRequest,
-    ) -> Result<ProviderEmbeddingsResponse, ProviderError> {
-        Err(ProviderError::UnsupportedFeature(
-            "DeepSeek does not support embeddings in TokenScavenger".into(),
-        ))
-    }
-
-    async fn stream_chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-        tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
-    ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "deepseek", tx).await
-    }
-}
-
-/// xAI — OpenAI-compatible paid inference for Grok models
-/// Base: https://api.x.ai/v1
-/// Auth: Bearer token
-pub struct XaiAdapter;
-
-#[async_trait]
-impl ProviderAdapter for XaiAdapter {
-    fn provider_id(&self) -> &'static str {
-        "xai"
-    }
-    fn display_name(&self) -> &'static str {
-        "xAI (Grok)"
-    }
-    fn supports_endpoint(&self, kind: &EndpointKind) -> bool {
-        matches!(
-            kind,
-            EndpointKind::ChatCompletions | EndpointKind::ModelList
-        )
-    }
-    fn auth_kind(&self) -> AuthKind {
-        AuthKind::Bearer
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            openai_compatible: true,
-            has_quirks: true,
-            quirks: vec![
-                "Chat completions are a legacy-compatible endpoint; new xAI features may appear on Responses first".into(),
-                "Reasoning models reject some classic chat parameters such as stop or penalties".into(),
-            ],
-            supports_streaming: true,
-            supports_tools: true,
-            supports_json_mode: true,
-            supports_vision: true,
-            docs_url: Some("https://docs.x.ai/docs/api-reference".into()),
-        }
-    }
-    fn base_url(&self, config: &ProviderConfig) -> Url {
-        shared::provider_base_url("xai", config, "https://api.x.ai/v1")
-    }
-    fn default_headers(&self, config: &ProviderConfig) -> HeaderMap {
-        bearer_auth(config)
-    }
-    async fn discover_models(
-        &self,
-        ctx: &ProviderContext,
-    ) -> Result<Vec<DiscoveredModel>, ProviderError> {
-        let mut models = shared::openai_discover_models(ctx, "xai").await?;
-        for model in &mut models {
-            model.free_tier = false;
-        }
-        Ok(models)
-    }
-    async fn chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-    ) -> Result<ProviderChatResponse, ProviderError> {
-        shared::openai_chat_completions(ctx, request, "xai").await
-    }
-    async fn embeddings(
-        &self,
-        _ctx: &ProviderContext,
-        _request: NormalizedEmbeddingsRequest,
-    ) -> Result<ProviderEmbeddingsResponse, ProviderError> {
-        Err(ProviderError::UnsupportedFeature(
-            "xAI does not support embeddings in TokenScavenger".into(),
-        ))
-    }
-
-    async fn stream_chat_completions(
-        &self,
-        ctx: &ProviderContext,
-        request: NormalizedChatRequest,
-        tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
-    ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "xai", tx).await
-    }
-}
-
-// ============================================================================
-// NON-OPENAI PROVIDERS
-// ============================================================================
 
 /// Cohere API — NOT OpenAI-compatible
 /// Uses v2/chat endpoint with different response format
@@ -1081,7 +660,6 @@ impl ProviderAdapter for CohereAdapter {
         ctx: &ProviderContext,
         request: NormalizedChatRequest,
     ) -> Result<ProviderChatResponse, ProviderError> {
-        // Cohere uses /v2/chat with a different format
         let url = crate::providers::shared::with_trailing_slash(&ctx.base_url)
             .join("v2/chat")
             .map_err(|e| ProviderError::Other(e.to_string()))?;
@@ -1092,7 +670,6 @@ impl ProviderAdapter for CohereAdapter {
             ..Default::default()
         };
 
-        // Build Cohere-formatted request
         let body = serde_json::json!({
             "model": request.model,
             "messages": request.messages.iter().map(|m| {
@@ -1129,7 +706,6 @@ impl ProviderAdapter for CohereAdapter {
             return Err(shared::classify_error(status.as_u16(), msg));
         }
 
-        // Extract from Cohere response format
         let text = response_body
             .get("message")
             .and_then(|m| m.get("content"))
@@ -1192,9 +768,10 @@ impl ProviderAdapter for CohereAdapter {
         request: NormalizedChatRequest,
         tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
     ) -> Result<(), ProviderError> {
-        crate::providers::shared::openai_stream_completions(ctx, request, "cohere", tx).await
+        shared::openai_stream_completions(ctx, request, "cohere", tx).await
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::is_openrouter_free_model;

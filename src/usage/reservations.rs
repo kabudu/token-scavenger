@@ -203,10 +203,10 @@ impl BudgetLedger {
                     .committed_micros
                     .saturating_add(self.outstanding_micros(&scope.scope_key))
                     .saturating_add(amount_micros);
-                if let Some(limit) = scope.limit_micros {
-                    if projected > limit {
-                        return Err(ceiling_exceeded(&scope.scope_key));
-                    }
+                if let Some(limit) = scope.limit_micros
+                    && projected > limit
+                {
+                    return Err(ceiling_exceeded(&scope.scope_key));
                 }
             }
             for scope in scopes {

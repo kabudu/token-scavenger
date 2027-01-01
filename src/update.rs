@@ -1,7 +1,7 @@
 use crate::app::state::AppState;
 use crate::config::schema::UpdateConfig;
+use crate::util::sha256_hex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -160,7 +160,10 @@ fn extract_executable(asset_name: &str, bytes: &[u8]) -> Result<Vec<u8>, UpdateE
             let mut file = archive
                 .by_index(index)
                 .map_err(|error| UpdateError::Archive(error.to_string()))?;
-            let name = file.name().to_string();
+            let name = file
+                .name()
+                .map_err(|error| UpdateError::Archive(error.to_string()))?
+                .into_owned();
             if name.ends_with("tokenscavenger") || name.ends_with("tokenscavenger.exe") {
                 let mut extracted = Vec::new();
                 std::io::copy(&mut file, &mut extracted)
@@ -201,7 +204,7 @@ fn verify_checksum(asset_name: &str, bytes: &[u8], checksums: &str) -> Result<()
             name.ends_with(asset_name).then(|| hash.to_string())
         })
         .ok_or_else(|| UpdateError::MissingChecksum(asset_name.to_string()))?;
-    let actual = format!("{:x}", Sha256::digest(bytes));
+    let actual = sha256_hex(bytes);
     if actual == expected {
         Ok(())
     } else {
@@ -312,7 +315,7 @@ mod tests {
     #[test]
     fn verifies_matching_checksum() {
         let bytes = b"hello";
-        let hash = format!("{:x}", Sha256::digest(bytes));
+        let hash = sha256_hex(bytes);
         let checksums = format!("{hash}  artifact");
         verify_checksum("artifact", bytes, &checksums).unwrap();
     }
@@ -320,7 +323,7 @@ mod tests {
     #[test]
     fn verifies_matching_checksum_when_release_file_uses_dist_path() {
         let bytes = b"hello";
-        let hash = format!("{:x}", Sha256::digest(bytes));
+        let hash = sha256_hex(bytes);
         let checksums = format!("{hash}  dist/artifact/artifact");
         verify_checksum("artifact", bytes, &checksums).unwrap();
     }

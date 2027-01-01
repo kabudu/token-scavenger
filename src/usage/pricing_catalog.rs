@@ -133,9 +133,175 @@ const BUILTIN_RATES: &[BuiltinRate] = &[
         source_kind: "builtin",
         source_url: "https://docs.x.ai/docs/models",
     },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "gpt-5.4",
+        input_per_1m: Some(2.5),
+        cached_input_per_1m: Some(0.25),
+        output_per_1m: Some(15.0),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "gpt-5.4-mini",
+        input_per_1m: Some(0.75),
+        cached_input_per_1m: Some(0.075),
+        output_per_1m: Some(4.5),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "gpt-5.4-nano",
+        input_per_1m: Some(0.2),
+        cached_input_per_1m: Some(0.02),
+        output_per_1m: Some(1.25),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "gpt-5",
+        input_per_1m: Some(1.25),
+        cached_input_per_1m: Some(0.125),
+        output_per_1m: Some(10.0),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "gpt-5-mini",
+        input_per_1m: Some(0.25),
+        cached_input_per_1m: Some(0.025),
+        output_per_1m: Some(2.0),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "gpt-5-nano",
+        input_per_1m: Some(0.05),
+        cached_input_per_1m: Some(0.005),
+        output_per_1m: Some(0.4),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "gpt-4.1",
+        input_per_1m: Some(2.0),
+        cached_input_per_1m: Some(0.5),
+        output_per_1m: Some(8.0),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "gpt-4.1-mini",
+        input_per_1m: Some(0.4),
+        cached_input_per_1m: Some(0.1),
+        output_per_1m: Some(1.6),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "gpt-4.1-nano",
+        input_per_1m: Some(0.1),
+        cached_input_per_1m: Some(0.025),
+        output_per_1m: Some(0.4),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "gpt-4o",
+        input_per_1m: Some(2.5),
+        cached_input_per_1m: Some(1.25),
+        output_per_1m: Some(10.0),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "gpt-4o-mini",
+        input_per_1m: Some(0.15),
+        cached_input_per_1m: Some(0.075),
+        output_per_1m: Some(0.6),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "o3",
+        input_per_1m: Some(2.0),
+        cached_input_per_1m: Some(0.5),
+        output_per_1m: Some(8.0),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "o4-mini",
+        input_per_1m: Some(1.1),
+        cached_input_per_1m: Some(0.275),
+        output_per_1m: Some(4.4),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "text-embedding-3-small",
+        input_per_1m: Some(0.02),
+        cached_input_per_1m: None,
+        output_per_1m: Some(0.0),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
+    BuiltinRate {
+        provider_id: "openai",
+        model_id: "text-embedding-3-large",
+        input_per_1m: Some(0.13),
+        cached_input_per_1m: None,
+        output_per_1m: Some(0.0),
+        reasoning_per_1m: None,
+        confidence: "fallback_estimate",
+        source_kind: "builtin",
+        source_url: "https://openai.com/api/pricing/",
+    },
 ];
 
 pub async fn seed_builtin_pricing(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
     for rate in BUILTIN_RATES {
         sqlx::query(
             "INSERT INTO pricing_sources
@@ -149,7 +315,7 @@ pub async fn seed_builtin_pricing(pool: &SqlitePool) -> Result<(), sqlx::Error> 
         .bind(rate.provider_id)
         .bind(rate.source_kind)
         .bind(rate.source_url)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
 
         sqlx::query(
@@ -166,9 +332,10 @@ pub async fn seed_builtin_pricing(pool: &SqlitePool) -> Result<(), sqlx::Error> 
         .bind(rate.source_kind)
         .bind(rate.source_url)
         .bind(rate.confidence)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     }
+    tx.commit().await?;
 
     Ok(())
 }
@@ -178,7 +345,14 @@ pub async fn refresh_pricing_sources(
     client: &reqwest::Client,
     force: bool,
 ) -> Result<serde_json::Value, sqlx::Error> {
-    seed_builtin_pricing(pool).await?;
+    let has_builtin: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM model_pricing WHERE source_kind = 'builtin' AND effective_until IS NULL",
+    )
+    .fetch_one(pool)
+    .await?;
+    if force || (has_builtin.0 as usize) < BUILTIN_RATES.len() {
+        seed_builtin_pricing(pool).await?;
+    }
 
     let mut refreshed = Vec::new();
     let should_fetch_deepseek =
@@ -274,11 +448,14 @@ async fn fetch_deepseek_pricing(
 pub fn parse_deepseek_pricing_html(
     html: &str,
 ) -> Result<Vec<PricingRate>, Box<dyn std::error::Error + Send + Sync>> {
-    let row_re = Regex::new(r"(?is)<tr[^>]*>(.*?)</tr>")?;
-    let money_re = Regex::new(r"\$\s*([0-9]+(?:\.[0-9]+)?)")?;
+    static ROW_RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"(?is)<tr[^>]*>(.*?)</tr>").expect("valid regex"));
+    static MONEY_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"\$\s*([0-9]+(?:\.[0-9]+)?)").expect("valid regex")
+    });
     let mut rates = Vec::new();
 
-    for row in row_re.captures_iter(html) {
+    for row in ROW_RE.captures_iter(html) {
         let text = normalize_html_text(row.get(1).map(|m| m.as_str()).unwrap_or(""));
         let lower = text.to_ascii_lowercase();
         let model_id = if lower.contains("deepseek-chat") {
@@ -297,7 +474,7 @@ pub fn parse_deepseek_pricing_html(
             continue;
         };
 
-        let prices = money_re
+        let prices = MONEY_RE
             .captures_iter(&text)
             .filter_map(|cap| cap.get(1).and_then(|m| m.as_str().parse::<f64>().ok()))
             .collect::<Vec<_>>();
@@ -330,8 +507,9 @@ pub fn parse_deepseek_pricing_html(
 }
 
 fn normalize_html_text(html: &str) -> String {
-    let tag_re = Regex::new(r"(?is)<[^>]+>").expect("valid tag regex");
-    tag_re
+    static TAG_RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"(?is)<[^>]+>").expect("valid tag regex"));
+    TAG_RE
         .replace_all(html, " ")
         .replace("&nbsp;", " ")
         .replace("&amp;", "&")
@@ -343,14 +521,13 @@ fn normalize_html_text(html: &str) -> String {
 async fn upsert_scraped_rates(pool: &SqlitePool, rates: &[PricingRate]) -> Result<(), sqlx::Error> {
     for rate in rates {
         // Compare with the current active row; skip if rates are identical.
-        if let Some(current) = fetch_rate(pool, &rate.provider_id, &rate.model_id).await? {
-            if current.input_per_1m == rate.input_per_1m
-                && current.cached_input_per_1m == rate.cached_input_per_1m
-                && current.output_per_1m == rate.output_per_1m
-                && current.reasoning_per_1m == rate.reasoning_per_1m
-            {
-                continue;
-            }
+        if let Some(current) = fetch_rate(pool, &rate.provider_id, &rate.model_id).await?
+            && current.input_per_1m == rate.input_per_1m
+            && current.cached_input_per_1m == rate.cached_input_per_1m
+            && current.output_per_1m == rate.output_per_1m
+            && current.reasoning_per_1m == rate.reasoning_per_1m
+        {
+            continue;
         }
 
         sqlx::query(
@@ -732,6 +909,45 @@ pub(crate) fn normalize_model_id<'a>(
         }
     }
 
+    if provider_id == "openai" {
+        const OPENAI_RATE_BASES: &[&str] = &[
+            "gpt-5.4-mini",
+            "gpt-5.4-nano",
+            "gpt-5.4",
+            "gpt-5-mini",
+            "gpt-5-nano",
+            "gpt-5",
+            "gpt-4.1-mini",
+            "gpt-4.1-nano",
+            "gpt-4.1",
+            "gpt-4o-mini",
+            "gpt-4o",
+            "o4-mini",
+            "o3",
+            "text-embedding-3-small",
+            "text-embedding-3-large",
+        ];
+        for base in OPENAI_RATE_BASES {
+            if model_id == *base {
+                return std::borrow::Cow::Borrowed(base);
+            }
+            // Dated snapshots follow `<base>-YYYY-MM-DD`, e.g. `gpt-4.1-mini-2025-04-14`.
+            if let Some(suffix) = model_id
+                .strip_prefix(base)
+                .and_then(|s| s.strip_prefix('-'))
+                && suffix.len() == 10
+                && suffix.as_bytes()[4] == b'-'
+                && suffix.as_bytes()[7] == b'-'
+                && suffix
+                    .bytes()
+                    .enumerate()
+                    .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+            {
+                return std::borrow::Cow::Borrowed(base);
+            }
+        }
+    }
+
     std::borrow::Cow::Borrowed(model_id)
 }
 
@@ -908,5 +1124,51 @@ mod tests {
         let err =
             parse_deepseek_pricing_html("<html><table><tr><td>no prices</td></tr></table></html>");
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn openai_snapshot_normalization_and_cached_cost() {
+        assert_eq!(
+            normalize_model_id("openai", "gpt-4.1-mini-2025-04-14"),
+            "gpt-4.1-mini"
+        );
+        assert_eq!(
+            normalize_model_id("openai", "gpt-5-mini-2025-08-07"),
+            "gpt-5-mini"
+        );
+        assert_eq!(
+            normalize_model_id("openai", "o4-mini-2025-04-16"),
+            "o4-mini"
+        );
+        // Non-date suffixes stay distinct so unrelated variants are not mispriced.
+        assert_eq!(normalize_model_id("openai", "o3-pro"), "o3-pro");
+
+        let rate = BUILTIN_RATES
+            .iter()
+            .find(|r| r.provider_id == "openai" && r.model_id == "gpt-4.1-mini")
+            .expect("gpt-4.1-mini builtin rate");
+        let pricing_rate = PricingRate {
+            id: Some(10),
+            provider_id: rate.provider_id.into(),
+            model_id: rate.model_id.into(),
+            input_per_1m: rate.input_per_1m,
+            cached_input_per_1m: rate.cached_input_per_1m,
+            output_per_1m: rate.output_per_1m,
+            reasoning_per_1m: rate.reasoning_per_1m,
+            confidence: rate.confidence.into(),
+            source_kind: rate.source_kind.into(),
+        };
+        let estimate = calculate_cost(
+            &pricing_rate,
+            &PricingUsage {
+                input_tokens: 1_000,
+                cached_input_tokens: Some(500),
+                cache_miss_input_tokens: Some(500),
+                output_tokens: 250,
+                reasoning_tokens: None,
+            },
+        );
+        // (500 * 0.10 + 500 * 0.40 + 250 * 1.60) / 1_000_000 = 0.00065
+        assert!((estimate.amount_usd - 0.00065).abs() < 0.0000001);
     }
 }

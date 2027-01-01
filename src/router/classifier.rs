@@ -380,10 +380,10 @@ pub async fn classify(
         Ok(Ok(response)) => response,
     };
     let recorded = record_classifier_usage(state, config, parent_request_id, &response).await;
-    if recorded.is_ok() {
-        if let Some(hold) = hold {
-            hold.settle().await;
-        }
+    if recorded.is_ok()
+        && let Some(hold) = hold
+    {
+        hold.settle().await;
     }
     let content = response.content.unwrap_or_default();
     match parse_classifier_output(&content) {

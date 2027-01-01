@@ -5,7 +5,6 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqlitePool};
-use std::collections::HashSet;
 
 const KEY_HASH_CONTEXT: &str = "tokenscavenger-project-key-v1";
 pub const DEFAULT_PROJECT_ID: &str = "default";
@@ -281,12 +280,10 @@ pub async fn authenticate_project_key(
     let api_key_prefix: String = row.get(2);
     let key_id: i64 = row.get(3);
 
-    let _ = sqlx::query(
-        "UPDATE project_api_keys SET last_used_at = datetime('now') WHERE key_prefix = ?",
-    )
-    .bind(&api_key_prefix)
-    .execute(&state.db)
-    .await;
+    state.pending_key_last_used.insert(
+        api_key_prefix.clone(),
+        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    );
 
     Ok(Some(ClientProjectContext {
         project_id,
@@ -376,6 +373,175 @@ fn json_array(values: &[String]) -> String {
     serde_json::to_string(values).unwrap_or_else(|_| "[]".to_string())
 }
 
+/// Pre-loaded per-request project/org/env/key budget and volume state so
+/// `filter_project_policy` and `admin_route_plan` evaluate any number of candidates
+/// without repeating SQLite queries per candidate (O(1) DB queries instead of O(N)).
+pub struct ProjectPolicySnapshot {
+    pub volume_skip_reasons: Vec<String>,
+    pub project_spent_today: f64,
+    pub org_spent_today: Option<f64>,
+    pub env_spent_today: Option<f64>,
+    pub key_limits: Option<KeyBudgetSnapshot>,
+}
+
+pub struct KeyBudgetSnapshot {
+    pub static_skip_reasons: Vec<String>,
+    pub cost_limit_usd: Option<f64>,
+    pub cost_spent_today: f64,
+}
+
+pub async fn load_project_policy_snapshot(
+    state: &AppState,
+    policy: &ProjectPolicy,
+    api_key_prefix: Option<&str>,
+    token_estimate: TokenEstimate,
+) -> Result<ProjectPolicySnapshot, ApiError> {
+    let day = crate::usage::reservations::utc_day();
+    let volume_skip_reasons = project_volume_skip_reasons(state, policy, token_estimate).await?;
+
+    let project_spent_today = if policy.max_cost_per_day_usd.is_some() {
+        project_spend_today(state, &policy.project_id).await?
+            + crate::usage::reservations::micros_to_usd(state.budget_ledger.outstanding_micros(
+                &crate::usage::reservations::scope_project_day(&policy.project_id, &day),
+            ))
+    } else {
+        0.0
+    };
+
+    let org_spent_today = if let (Some(org_id), Some(_)) = (
+        policy.organization_id.as_deref(),
+        policy.max_cost_per_org_per_day_usd,
+    ) {
+        Some(
+            scoped_spend_today(state, "organization_id", org_id).await?
+                + crate::usage::reservations::micros_to_usd(
+                    state.budget_ledger.outstanding_micros(
+                        &crate::usage::reservations::scope_org_day(org_id, &day),
+                    ),
+                ),
+        )
+    } else {
+        None
+    };
+
+    let env_spent_today = if let (Some(environment), Some(_)) = (
+        policy.environment.as_deref(),
+        policy.max_cost_per_environment_per_day_usd,
+    ) {
+        Some(
+            scoped_spend_today(state, "environment", environment).await?
+                + crate::usage::reservations::micros_to_usd(
+                    state.budget_ledger.outstanding_micros(
+                        &crate::usage::reservations::scope_env_day(environment, &day),
+                    ),
+                ),
+        )
+    } else {
+        None
+    };
+
+    let key_limits = if let Some(prefix) = api_key_prefix {
+        load_key_budget_snapshot(state, prefix, token_estimate, &day).await?
+    } else {
+        None
+    };
+
+    Ok(ProjectPolicySnapshot {
+        volume_skip_reasons,
+        project_spent_today,
+        org_spent_today,
+        env_spent_today,
+        key_limits,
+    })
+}
+
+async fn load_key_budget_snapshot(
+    state: &AppState,
+    api_key_prefix: &str,
+    token_estimate: TokenEstimate,
+    day: &str,
+) -> Result<Option<KeyBudgetSnapshot>, ApiError> {
+    let Some((request_limit, token_limit, cost_limit)) =
+        sqlx::query_as::<_, (Option<i64>, Option<i64>, Option<f64>)>(
+            "SELECT max_requests_per_day, max_tokens_per_day, max_cost_per_day_usd
+         FROM project_api_keys
+         WHERE key_prefix = ?",
+        )
+        .bind(api_key_prefix)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|error| ApiError::InternalError(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+
+    let mut static_skip_reasons = Vec::new();
+    if let Some(limit) = request_limit {
+        let used = sqlx::query_as::<_, (i64,)>(
+            "SELECT COUNT(*) FROM request_log
+             WHERE api_key_prefix = ? AND received_at >= date('now')",
+        )
+        .bind(api_key_prefix)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|error| ApiError::InternalError(error.to_string()))?
+        .map(|row| row.0)
+        .unwrap_or(0);
+        if used + 1 > limit {
+            static_skip_reasons.push(format!(
+                "filtered by key daily request limit: projected {} > limit {}",
+                used + 1,
+                limit
+            ));
+        }
+    }
+    if let Some(limit) = token_limit {
+        let used = sqlx::query_as::<_, (i64,)>(
+            "SELECT COALESCE(SUM(input_tokens + output_tokens), 0)
+             FROM usage_events
+             WHERE api_key_prefix = ? AND timestamp >= date('now')",
+        )
+        .bind(api_key_prefix)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|error| ApiError::InternalError(error.to_string()))?
+        .map(|row| row.0)
+        .unwrap_or(0);
+        let projected =
+            used + i64::from(token_estimate.input_tokens) + i64::from(token_estimate.output_tokens);
+        if projected > limit {
+            static_skip_reasons.push(format!(
+                "filtered by key daily token limit: projected {} > limit {}",
+                projected, limit
+            ));
+        }
+    }
+    let cost_spent_today = if cost_limit.is_some() {
+        sqlx::query_as::<_, (f64,)>(
+            "SELECT COALESCE(SUM(estimated_cost_usd), 0.0)
+             FROM usage_events
+             WHERE api_key_prefix = ? AND timestamp >= date('now')",
+        )
+        .bind(api_key_prefix)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|error| ApiError::InternalError(error.to_string()))?
+        .map(|row| row.0)
+        .unwrap_or(0.0)
+            + crate::usage::reservations::micros_to_usd(state.budget_ledger.outstanding_micros(
+                &crate::usage::reservations::scope_key_day(api_key_prefix, day),
+            ))
+    } else {
+        0.0
+    };
+
+    Ok(Some(KeyBudgetSnapshot {
+        static_skip_reasons,
+        cost_limit_usd: cost_limit,
+        cost_spent_today,
+    }))
+}
+
 pub async fn filter_project_policy(
     plan: Vec<RouteAttempt>,
     state: &AppState,
@@ -392,13 +558,24 @@ pub async fn filter_project_policy(
     let Some(policy) = load_project_policy(&state.db, &context.project_id).await? else {
         return Ok(Vec::new());
     };
+    if plan.is_empty() {
+        return Ok(plan);
+    }
+
+    let snapshot = load_project_policy_snapshot(
+        state,
+        &policy,
+        Some(&context.api_key_prefix),
+        token_estimate,
+    )
+    .await?;
 
     let mut filtered = Vec::with_capacity(plan.len());
     for attempt in plan {
-        let reasons = project_policy_skip_reasons(
+        let reasons = project_policy_skip_reasons_with_snapshot(
             state,
             &policy,
-            Some(&context.api_key_prefix),
+            &snapshot,
             requested_model,
             &attempt,
             token_estimate,
@@ -443,6 +620,30 @@ pub async fn project_policy_skip_reasons(
     if !policy.enabled {
         return Ok(vec!["filtered by disabled project".to_string()]);
     }
+    let snapshot =
+        load_project_policy_snapshot(state, policy, api_key_prefix, token_estimate).await?;
+    project_policy_skip_reasons_with_snapshot(
+        state,
+        policy,
+        &snapshot,
+        requested_model,
+        attempt,
+        token_estimate,
+    )
+    .await
+}
+
+pub async fn project_policy_skip_reasons_with_snapshot(
+    state: &AppState,
+    policy: &ProjectPolicy,
+    snapshot: &ProjectPolicySnapshot,
+    requested_model: &str,
+    attempt: &RouteAttempt,
+    token_estimate: TokenEstimate,
+) -> Result<Vec<String>, ApiError> {
+    if !policy.enabled {
+        return Ok(vec!["filtered by disabled project".to_string()]);
+    }
 
     let mut reasons = Vec::new();
     if !policy.allowed_model_groups.is_empty()
@@ -456,8 +657,12 @@ pub async fn project_policy_skip_reasons(
         ));
     }
 
-    let provider_allowlist: HashSet<_> = policy.provider_allowlist.iter().collect();
-    if !provider_allowlist.is_empty() && !provider_allowlist.contains(&attempt.provider_id) {
+    if !policy.provider_allowlist.is_empty()
+        && !policy
+            .provider_allowlist
+            .iter()
+            .any(|provider| provider == &attempt.provider_id)
+    {
         reasons.push("filtered by project provider allowlist".to_string());
     }
     if policy
@@ -485,99 +690,89 @@ pub async fn project_policy_skip_reasons(
 
     let has_cost_budget =
         policy.max_cost_per_request_usd.is_some() || policy.max_cost_per_day_usd.is_some();
-    if !free_only && has_cost_budget {
-        let Some(estimated_cost) = estimate_project_attempt_cost(
+    let key_has_cost_budget = snapshot
+        .key_limits
+        .as_ref()
+        .is_some_and(|k| k.cost_limit_usd.is_some());
+
+    // Look up paid model pricing at most once per candidate.
+    let estimated_paid_cost = if !free_only && (has_cost_budget || key_has_cost_budget) {
+        estimate_project_attempt_cost(
             state,
             &attempt.provider_id,
             &attempt.model_id,
             token_estimate,
         )
         .await?
-        else {
+    } else {
+        Some(0.0)
+    };
+
+    if !free_only && has_cost_budget {
+        let Some(estimated_cost) = estimated_paid_cost else {
             reasons
                 .push("filtered by project hard budget because paid price is unknown".to_string());
             return Ok(reasons);
         };
-        if let Some(limit) = policy.max_cost_per_request_usd {
-            if estimated_cost > limit {
-                reasons.push(format!(
-                    "filtered by project per-request budget: estimate {:.6} > limit {:.6}",
-                    estimated_cost, limit
-                ));
-            }
+        if let Some(limit) = policy.max_cost_per_request_usd
+            && estimated_cost > limit
+        {
+            reasons.push(format!(
+                "filtered by project per-request budget: estimate {:.6} > limit {:.6}",
+                estimated_cost, limit
+            ));
         }
-        if let Some(limit) = policy.max_cost_per_day_usd {
-            let day = crate::usage::reservations::utc_day();
-            let spent = project_spend_today(state, &policy.project_id).await?
-                + crate::usage::reservations::micros_to_usd(
-                    state.budget_ledger.outstanding_micros(
-                        &crate::usage::reservations::scope_project_day(&policy.project_id, &day),
-                    ),
-                );
-            if spent + estimated_cost > limit {
-                reasons.push(format!(
-                    "filtered by project daily budget: projected {:.6} > limit {:.6}",
-                    spent + estimated_cost,
-                    limit
-                ));
-            }
+        if let Some(limit) = policy.max_cost_per_day_usd
+            && snapshot.project_spent_today + estimated_cost > limit
+        {
+            reasons.push(format!(
+                "filtered by project daily budget: projected {:.6} > limit {:.6}",
+                snapshot.project_spent_today + estimated_cost,
+                limit
+            ));
         }
-        if let (Some(org_id), Some(limit)) = (
-            policy.organization_id.as_deref(),
+        if let (Some(spent), Some(limit)) = (
+            snapshot.org_spent_today,
             policy.max_cost_per_org_per_day_usd,
-        ) {
-            let day = crate::usage::reservations::utc_day();
-            let spent = scoped_spend_today(state, "organization_id", org_id).await?
-                + crate::usage::reservations::micros_to_usd(
-                    state.budget_ledger.outstanding_micros(
-                        &crate::usage::reservations::scope_org_day(org_id, &day),
-                    ),
-                );
-            if spent + estimated_cost > limit {
-                reasons.push(format!(
-                    "filtered by organization daily budget: projected {:.6} > limit {:.6}",
-                    spent + estimated_cost,
-                    limit
-                ));
-            }
+        ) && spent + estimated_cost > limit
+        {
+            reasons.push(format!(
+                "filtered by organization daily budget: projected {:.6} > limit {:.6}",
+                spent + estimated_cost,
+                limit
+            ));
         }
-        if let (Some(environment), Some(limit)) = (
-            policy.environment.as_deref(),
+        if let (Some(spent), Some(limit)) = (
+            snapshot.env_spent_today,
             policy.max_cost_per_environment_per_day_usd,
-        ) {
-            let day = crate::usage::reservations::utc_day();
-            let spent = scoped_spend_today(state, "environment", environment).await?
-                + crate::usage::reservations::micros_to_usd(
-                    state.budget_ledger.outstanding_micros(
-                        &crate::usage::reservations::scope_env_day(environment, &day),
-                    ),
-                );
-            if spent + estimated_cost > limit {
-                reasons.push(format!(
-                    "filtered by environment daily budget: projected {:.6} > limit {:.6}",
-                    spent + estimated_cost,
-                    limit
-                ));
-            }
+        ) && spent + estimated_cost > limit
+        {
+            reasons.push(format!(
+                "filtered by environment daily budget: projected {:.6} > limit {:.6}",
+                spent + estimated_cost,
+                limit
+            ));
         }
     }
 
-    reasons.extend(project_volume_skip_reasons(state, policy, token_estimate).await?);
-    if let Some(prefix) = api_key_prefix {
-        let estimated_for_key = if provider_is_free_only(state, &attempt.provider_id) {
-            Some(0.0)
-        } else {
-            estimate_project_attempt_cost(
-                state,
-                &attempt.provider_id,
-                &attempt.model_id,
-                token_estimate,
-            )
-            .await?
-        };
-        reasons.extend(
-            key_budget_skip_reasons(state, prefix, estimated_for_key, token_estimate).await?,
-        );
+    reasons.extend(snapshot.volume_skip_reasons.iter().cloned());
+    if let Some(key) = &snapshot.key_limits {
+        reasons.extend(key.static_skip_reasons.iter().cloned());
+        if let Some(limit) = key.cost_limit_usd {
+            let Some(estimated_cost) = estimated_paid_cost else {
+                reasons.push(
+                    "filtered by key daily cost budget because paid price is unknown".to_string(),
+                );
+                return Ok(reasons);
+            };
+            if key.cost_spent_today + estimated_cost > limit {
+                reasons.push(format!(
+                    "filtered by key daily cost budget: projected {:.6} > limit {:.6}",
+                    key.cost_spent_today + estimated_cost,
+                    limit
+                ));
+            }
+        }
     }
 
     Ok(reasons)
@@ -705,28 +900,13 @@ fn provider_is_free_only(state: &AppState, provider_id: &str) -> bool {
 }
 
 fn is_local_provider(state: &AppState, provider_id: &str) -> bool {
-    if matches!(
-        provider_id,
-        "local" | "ollama" | "llama-cpp" | "lmstudio" | "mlx"
-    ) {
-        return true;
-    }
     let config = state.config();
-    let Some(base_url) = config
+    let base_url = config
         .providers
         .iter()
         .find(|provider| provider.id == provider_id)
-        .and_then(|provider| provider.base_url.as_deref())
-    else {
-        return false;
-    };
-    let Ok(url) = url::Url::parse(base_url) else {
-        return false;
-    };
-    matches!(
-        url.host_str(),
-        Some("localhost") | Some("127.0.0.1") | Some("::1")
-    )
+        .and_then(|provider| provider.base_url.as_deref());
+    crate::providers::registry::is_local_provider(provider_id, base_url)
 }
 
 async fn project_spend_today(state: &AppState, project_id: &str) -> Result<f64, ApiError> {
@@ -747,18 +927,22 @@ async fn scoped_spend_today(
     scope_column: &str,
     scope_id: &str,
 ) -> Result<f64, ApiError> {
-    let column = match scope_column {
-        "organization_id" => "organization_id",
-        "environment" => "environment",
+    let query = match scope_column {
+        "organization_id" => {
+            "SELECT COALESCE(SUM(u.estimated_cost_usd), 0.0)
+             FROM usage_events u
+             JOIN projects p ON p.project_id = u.project_id
+             WHERE p.organization_id = ? AND u.timestamp >= date('now')"
+        }
+        "environment" => {
+            "SELECT COALESCE(SUM(u.estimated_cost_usd), 0.0)
+             FROM usage_events u
+             JOIN projects p ON p.project_id = u.project_id
+             WHERE p.environment = ? AND u.timestamp >= date('now')"
+        }
         _ => return Ok(0.0),
     };
-    let query = format!(
-        "SELECT COALESCE(SUM(u.estimated_cost_usd), 0.0)
-         FROM usage_events u
-         JOIN projects p ON p.project_id = u.project_id
-         WHERE p.{column} = ? AND u.timestamp >= date('now')"
-    );
-    sqlx::query_as::<_, (f64,)>(&query)
+    sqlx::query_as::<_, (f64,)>(query)
         .bind(scope_id)
         .fetch_optional(&state.db)
         .await
@@ -867,7 +1051,7 @@ async fn project_requests_since(
     let query = format!(
         "SELECT COUNT(*) FROM request_log WHERE project_id = ? AND received_at >= {since_expr}"
     );
-    sqlx::query_as::<_, (i64,)>(&query)
+    sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(query))
         .bind(project_id)
         .fetch_optional(&state.db)
         .await
@@ -891,7 +1075,7 @@ async fn project_tokens_since(
          FROM usage_events
          WHERE project_id = ? AND timestamp >= {since_expr}"
     );
-    sqlx::query_as::<_, (i64,)>(&query)
+    sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(query))
         .bind(project_id)
         .fetch_optional(&state.db)
         .await
@@ -1233,6 +1417,7 @@ async fn list_project_keys_value(
     state: &AppState,
     project_id: &str,
 ) -> Result<serde_json::Value, ApiError> {
+    state.flush_pending_key_last_used().await;
     let rows = sqlx::query(
         "SELECT label, owner_subject, key_prefix, created_at, expires_at, rotation_grace_until,
                 max_requests_per_day, max_tokens_per_day, max_cost_per_day_usd,

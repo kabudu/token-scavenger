@@ -150,45 +150,51 @@ pub async fn auth_middleware(
         }
     }
 
-    if config.server.ui_session_auth {
-        if let Some(cookie) = req.headers().get("Cookie").and_then(|v| v.to_str().ok()) {
-            let session = cookie.split(';').find_map(|part| {
-                let mut pieces = part.trim().splitn(2, '=');
-                (pieces.next() == Some("tokenscavenger_session"))
-                    .then(|| pieces.next())
-                    .flatten()
+    if config.server.ui_session_auth
+        && let Some(cookie) = req.headers().get("Cookie").and_then(|v| v.to_str().ok())
+    {
+        let session = cookie.split(';').find_map(|part| {
+            let mut pieces = part.trim().splitn(2, '=');
+            (pieces.next() == Some("tokenscavenger_session"))
+                .then(|| pieces.next())
+                .flatten()
+        });
+        if let Some(token) = session {
+            let now = chrono::Utc::now().timestamp();
+            let valid = state.ui_sessions.get(token).is_some_and(|created| {
+                now.saturating_sub(*created) < crate::app::state::UI_SESSION_TTL_SECS
             });
-            if let Some(token) = session {
-                if state.ui_sessions.contains_key(token) {
-                    return run_authorized(
-                        req,
-                        next,
-                        AuthContext {
-                            subject: "browser-session".into(),
-                            email: None,
-                            display_name: Some("Browser session".into()),
-                            role: AdminRole::Admin,
-                            source: AuthSource::UiSession,
-                            project: None,
-                        },
-                        required_role,
-                    )
-                    .await;
-                }
+            if valid {
+                return run_authorized(
+                    req,
+                    next,
+                    AuthContext {
+                        subject: "browser-session".into(),
+                        email: None,
+                        display_name: Some("Browser session".into()),
+                        role: AdminRole::Admin,
+                        source: AuthSource::UiSession,
+                        project: None,
+                    },
+                    required_role,
+                )
+                .await;
+            } else {
+                state.ui_sessions.remove(token);
             }
         }
     }
 
-    if config.server.external_identity.enabled && is_admin_or_ui_request(&path) {
-        if let Some(context) =
+    if config.server.external_identity.enabled
+        && is_admin_or_ui_request(&path)
+        && let Some(context) =
             external_identity_context(req.headers(), &config.server.external_identity)
-        {
-            return run_authorized(req, next, context, required_role).await;
-        }
+    {
+        return run_authorized(req, next, context, required_role).await;
     }
 
-    if config.server.allow_query_api_keys {
-        if let Some(query_key) = req.uri().query().and_then(|q| {
+    if config.server.allow_query_api_keys
+        && let Some(query_key) = req.uri().query().and_then(|q| {
             q.split('&').find_map(|pair| {
                 let mut parts = pair.splitn(2, '=');
                 if parts.next() == Some("api_key") {
@@ -197,24 +203,24 @@ pub async fn auth_middleware(
                     None
                 }
             })
-        }) {
-            if !master_key.is_empty() && query_key == master_key {
-                return run_authorized(
-                    req,
-                    next,
-                    AuthContext {
-                        subject: "master".into(),
-                        email: None,
-                        display_name: Some("Master key".into()),
-                        role: AdminRole::Admin,
-                        source: AuthSource::MasterKey,
-                        project: None,
-                    },
-                    required_role,
-                )
-                .await;
-            }
-        }
+        })
+        && !master_key.is_empty()
+        && query_key == master_key
+    {
+        return run_authorized(
+            req,
+            next,
+            AuthContext {
+                subject: "master".into(),
+                email: None,
+                display_name: Some("Master key".into()),
+                role: AdminRole::Admin,
+                source: AuthSource::MasterKey,
+                project: None,
+            },
+            required_role,
+        )
+        .await;
     }
 
     if config.server.ui_session_auth && is_ui_request(&path) {
@@ -259,16 +265,16 @@ async fn run_authorized(
     context: AuthContext,
     required_role: Option<AdminRole>,
 ) -> Result<Response, StatusCode> {
-    if let Some(required) = required_role {
-        if context.role < required {
-            warn!(
-                subject = %context.subject,
-                role = %context.role.as_str(),
-                required_role = %required.as_str(),
-                "Authorization failed: insufficient admin role"
-            );
-            return Err(StatusCode::FORBIDDEN);
-        }
+    if let Some(required) = required_role
+        && context.role < required
+    {
+        warn!(
+            subject = %context.subject,
+            role = %context.role.as_str(),
+            required_role = %required.as_str(),
+            "Authorization failed: insufficient admin role"
+        );
+        return Err(StatusCode::FORBIDDEN);
     }
     req.extensions_mut().insert(context);
     Ok(next.run(req).await)

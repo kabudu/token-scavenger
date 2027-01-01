@@ -9,7 +9,7 @@ pub async fn render_login(_state: &AppState) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Login // TokenScavenger</title>
 <link rel="icon" type="image/png" href="/favicon.ico" />
-<style>{}</style>
+<link rel="stylesheet" href="/ui/app.css?v={}" />
 </head>
 <body class="admin-shell" data-view="login">
 <main class="min-h-screen w-full flex items-center justify-center p-6">
@@ -52,7 +52,7 @@ document.getElementById('login-form').addEventListener('submit', async (event) =
 </script>
 </body>
 </html>"##,
-        concat!(include_str!("styles.css"), include_str!("admin.css"))
+        env!("CARGO_PKG_VERSION")
     )
 }
 
@@ -136,12 +136,11 @@ pub fn render_shell(
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>{} // TokenScavenger</title>
 <link rel="icon" type="image/png" href="/favicon.ico" />
-<style>
-{}
-</style>
+<script>(function(){{try{{var t=localStorage.getItem('ts-theme');if(t==='dark'||(!t&&window.matchMedia('(prefers-color-scheme:dark)').matches))document.documentElement.dataset.theme='dark';}}catch(_){{}}}})();</script>
+<link rel="stylesheet" href="/ui/app.css?v={}" />
 </head>"##,
         title,
-        concat!(include_str!("styles.css"), include_str!("admin.css"))
+        env!("CARGO_PKG_VERSION")
     );
 
     format!(
@@ -187,6 +186,10 @@ pub fn render_shell(
         <h1 class="text-xl font-bold">{}</h1>
     </div>
     <div class="flex items-center gap-3">
+        <button type="button" id="theme-toggle-btn" class="theme-toggle-btn" onclick="toggleTheme()" aria-label="Toggle light or dark theme" title="Switch light / dark theme">
+            <span id="theme-toggle-icon" aria-hidden="true">&#9790;</span>
+            <span id="theme-toggle-label">Dark</span>
+        </button>
         <div id="update-widget" class="hidden items-center gap-2 rounded-full border px-3 py-1.5" style="border-color: rgba(211,84,0,0.25); background: rgba(211,84,0,0.10);">
         <span class="h-2 w-2 rounded-full" style="background: #D35400; box-shadow: 0 0 10px rgba(211,84,0,0.55);"></span>
         <span class="text-[10px] font-bold uppercase tracking-wider" style="color: #D35400;">Update</span>
@@ -204,9 +207,9 @@ pub fn render_shell(
     {}
     </div>
 </main>
-<div id="global-modal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm hidden opacity-0 transition-opacity duration-300">
-    <div class="glass-card max-w-md w-full p-6 transform scale-95 transition-transform duration-300" id="global-modal-content">
-        <h3 id="global-modal-title" class="text-lg font-bold mb-2"></h3>
+<div id="global-modal" aria-hidden="true" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm hidden opacity-0 transition-opacity duration-300">
+    <div class="glass-card max-w-md w-full p-6 transform scale-95 transition-transform duration-300" id="global-modal-content" role="dialog" aria-modal="true" aria-labelledby="global-modal-title">
+        <h2 id="global-modal-title" class="text-lg font-bold mb-2">Notification</h2>
         <div id="global-modal-message" class="text-sm text-slate-300 mb-6"></div>
         <div class="flex justify-end gap-3" id="global-modal-actions">
             <button class="btn" style="background:#334155;" onclick="hideModal()">Close</button>
@@ -244,6 +247,7 @@ function showModal(title, message, isError) {{
     actionsEl.innerHTML = `<button class="btn" style="background:#334155;" onclick="hideModal()">Close</button>`;
 
     const modal = document.getElementById('global-modal');
+    modal.setAttribute('aria-hidden', 'false');
     modal.classList.remove('hidden');
     void modal.offsetWidth;
     modal.classList.remove('opacity-0');
@@ -265,7 +269,7 @@ function hideModal() {{
     const modal = document.getElementById('global-modal');
     modal.classList.add('opacity-0');
     document.getElementById('global-modal-content').classList.add('scale-95');
-    modalTimer=setTimeout(() => {{ modal.classList.add('hidden'); }}, 200);
+    modalTimer=setTimeout(() => {{ modal.classList.add('hidden'); modal.setAttribute('aria-hidden', 'true'); }}, 200);
 }}
 try {{
     if (localStorage.getItem('compact-nav') === 'true') {{
@@ -292,6 +296,21 @@ function setSidebarOpen(isOpen) {{
     document.body.classList.toggle('sidebar-open', isOpen);
     if (toggle) toggle.setAttribute('aria-expanded', String(isOpen));
 }}
+function syncThemeButton() {{
+    const isDark = document.documentElement.dataset.theme === 'dark';
+    const icon = document.getElementById('theme-toggle-icon');
+    const label = document.getElementById('theme-toggle-label');
+    if (icon) icon.innerHTML = isDark ? '&#9728;' : '&#9790;';
+    if (label) label.textContent = isDark ? 'Light' : 'Dark';
+}}
+function toggleTheme() {{
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    if (next === 'dark') document.documentElement.dataset.theme = 'dark';
+    else delete document.documentElement.dataset.theme;
+    try {{ localStorage.setItem('ts-theme', next); }} catch (_) {{}}
+    syncThemeButton();
+}}
+syncThemeButton();
 function openSidebar() {{ setSidebarOpen(true); }}
 function closeSidebar() {{ setSidebarOpen(false); }}
 document.addEventListener('keydown', (event) => {{
@@ -451,12 +470,21 @@ fn format_currency(amount: f64) -> String {
 pub async fn render_dashboard(state: &AppState) -> String {
     let config = state.config();
 
-    // Initial data for SSR
-    let usage = crate::usage::aggregation::get_usage_series(state, "24h").await;
-    let metrics = crate::usage::aggregation::get_period_summary(state, "24h").await;
+    // Initial data for SSR (fetched concurrently)
+    let (usage, metrics, hourly_traffic, provider_dist, provider_latencies_rows) = tokio::join!(
+        crate::usage::aggregation::get_usage_series(state, "24h"),
+        crate::usage::aggregation::get_period_summary(state, "24h"),
+        crate::usage::aggregation::get_hourly_traffic(state, "24h"),
+        crate::usage::aggregation::get_provider_distribution(state, "24h"),
+        sqlx::query_as::<_, (String, i64)>(
+            "SELECT selected_provider_id, CAST(AVG(latency_ms) AS INTEGER) FROM request_log WHERE status = 'success' AND selected_provider_id IS NOT NULL AND latency_ms IS NOT NULL GROUP BY selected_provider_id"
+        )
+        .fetch_all(&state.db),
+    );
 
     let mut estimated_cost = 0.0_f64;
     let mut total_tokens = 0_i64;
+    let mut initial_confidences = std::collections::BTreeSet::new();
     if let Some(series) = usage.get("series").and_then(|v| v.as_array()) {
         for entry in series {
             estimated_cost += entry
@@ -471,6 +499,11 @@ pub async fn render_dashboard(state: &AppState) -> String {
                     .get("output_tokens")
                     .and_then(|v| v.as_i64())
                     .unwrap_or(0);
+            if let Some(conf) = entry.get("cost_confidence").and_then(|v| v.as_str()) {
+                for part in conf.split(',').filter(|s| !s.is_empty()) {
+                    initial_confidences.insert(part.to_string());
+                }
+            }
         }
     }
 
@@ -483,115 +516,218 @@ pub async fn render_dashboard(state: &AppState) -> String {
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
 
-    let provider_latencies: std::collections::HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
-        "SELECT selected_provider_id, CAST(AVG(latency_ms) AS INTEGER) FROM request_log WHERE status = 'success' AND selected_provider_id IS NOT NULL AND latency_ms IS NOT NULL GROUP BY selected_provider_id"
-    )
-    .fetch_all(&state.db).await.unwrap_or_default().into_iter().collect();
+    let provider_latencies: std::collections::HashMap<String, i64> = provider_latencies_rows
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
 
-    let hourly_traffic = crate::usage::aggregation::get_hourly_traffic(state, "24h").await;
-    let provider_dist = crate::usage::aggregation::get_provider_distribution(state, "24h").await;
+    // Order enabled providers by configured priority order first, then any remaining enabled providers.
+    let mut ordered_providers: Vec<&crate::config::schema::ProviderConfig> = Vec::new();
+    for id in &config.routing.provider_order {
+        if let Some(p) = config.providers.iter().find(|p| p.enabled && &p.id == id) {
+            ordered_providers.push(p);
+        }
+    }
+    for p in &config.providers {
+        if p.enabled && !ordered_providers.iter().any(|existing| existing.id == p.id) {
+            ordered_providers.push(p);
+        }
+    }
+
+    let max_provider_latency = ordered_providers
+        .iter()
+        .filter_map(|p| provider_latencies.get(&p.id).copied())
+        .max()
+        .unwrap_or(1)
+        .max(1);
 
     let mut provider_rows = String::new();
-    for p in &config.providers {
-        if !p.enabled {
-            continue;
-        }
+    for (idx, p) in ordered_providers.iter().enumerate() {
         let health = state.health_states.get(&p.id);
         let status = health
             .as_ref()
             .map(|h| format!("{:?}", h.value().state))
             .unwrap_or("Unknown".into());
         let status_html = match status.as_str() {
-            "Healthy" => {
-                r#"<span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-500 text-[10px]">Optimal</span>"#
-            }
-            "Degraded" => {
-                r#"<span class="px-2 py-0.5 rounded bg-yellow-500/10 text-yellow-500 text-[10px]">Degraded</span>"#
-            }
-            "Unhealthy" => {
-                r#"<span class="px-2 py-0.5 rounded bg-red-500/10 text-red-500 text-[10px]">Unhealthy</span>"#
-            }
-            _ => {
-                r#"<span class="px-2 py-0.5 rounded bg-white/5 text-slate-500 text-[10px]">Standby</span>"#
-            }
+            "Healthy" => r#"<span class="dash-status-tag ok">Optimal</span>"#,
+            "Degraded" => r#"<span class="dash-status-tag warn">Degraded</span>"#,
+            "Unhealthy" => r#"<span class="dash-status-tag err">Unhealthy</span>"#,
+            _ => r#"<span class="dash-status-tag idle">Standby</span>"#,
         };
-        let lat = provider_latencies
-            .get(&p.id)
+        let tier_badge = if p.free_only {
+            r#"<span class="dash-tier-pill">free</span>"#
+        } else {
+            r#"<span class="dash-tier-pill paid">paid</span>"#
+        };
+        let lat_opt = provider_latencies.get(&p.id).copied();
+        let lat_text = lat_opt
             .map(|l| format!("{}ms", l))
             .unwrap_or("--".to_string());
+        let lat_pct = lat_opt
+            .map(|l| ((l * 100) / max_provider_latency).clamp(6, 100))
+            .unwrap_or(0);
+        let fill_class = if p.free_only {
+            "dash-lat-fill"
+        } else {
+            "dash-lat-fill paid"
+        };
         provider_rows.push_str(&format!(
-            r#"<tr><td class="px-6 py-4 font-bold">{}</td><td class="px-6 py-4">{}</td><td class="px-6 py-4 font-mono">{}</td></tr>"#,
-            escape_html(&p.id), status_html, lat
+            r#"<tr><td class="px-5 py-3 font-bold"><span class="dash-provider-cell"><span class="dash-chain-rank">{}</span><span class="font-mono">{}</span>{}</span></td><td class="px-5 py-3">{}</td><td class="px-5 py-3 font-mono"><div class="dash-lat-cell"><div class="dash-lat-track"><div class="{}" style="width:{}%"></div></div><span>{}</span></div></td></tr>"#,
+            idx + 1,
+            escape_html(&p.id),
+            tier_badge,
+            status_html,
+            fill_class,
+            lat_pct,
+            lat_text
         ));
     }
+
+    let provider_tiers_json = serde_json::to_string(
+        &config
+            .providers
+            .iter()
+            .map(|p| (p.id.as_str(), p.free_only))
+            .collect::<std::collections::HashMap<_, _>>(),
+    )
+    .unwrap_or_else(|_| "{}".into())
+    .replace('<', r"\u003c");
+
+    let active_provider_count = config.providers.iter().filter(|p| p.enabled).count();
+    let routing_mode_label = match (
+        config.routing.free_first,
+        config.routing.allow_paid_fallback,
+    ) {
+        (true, true) => "Free-first · Paid fallback enabled",
+        (true, false) => "Free-only routing",
+        (false, true) => "Balanced · Paid routing enabled",
+        (false, false) => "Free-only routing",
+    };
 
     let content = format!(
         r##"
         <a class="attention" id="attention" hidden></a>
-        <div class="flex items-center justify-between mb-2">
-            <div class="text-xs font-bold text-slate-500 uppercase tracking-widest">Performance Metrics</div>
+        <div class="dash-topbar">
+            <div class="dash-topbar-meta">
+                <span class="dash-status-pill">
+                    <span class="dash-status-dot"></span>
+                    <span><strong id="stat-providers">{}</strong> providers active</span>
+                </span>
+                <span class="text-xs text-slate-500">{}</span>
+            </div>
             <div class="period-selector" id="main-period-selector">
-                <button class="period-btn active" onclick="changePeriod('24h')">24H</button>
-                <button class="period-btn" onclick="changePeriod('7d')">7D</button>
-                <button class="period-btn" onclick="changePeriod('30d')">30D</button>
-                <button class="period-btn" onclick="changePeriod('1y')">1Y</button>
+                <button type="button" class="period-btn active" onclick="changePeriod('24h')">24H</button>
+                <button type="button" class="period-btn" onclick="changePeriod('7d')">7D</button>
+                <button type="button" class="period-btn" onclick="changePeriod('30d')">30D</button>
+                <button type="button" class="period-btn" onclick="changePeriod('1y')">1Y</button>
             </div>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-          <div class="glass-card p-5 metric-glow-orange">
-            <div class="flex justify-between items-start mb-2"><span class="text-xs font-bold text-slate-500 uppercase">Active Providers</span><i class="fas fa-server text-[#D35400]"></i></div>
-            <div id="stat-providers" class="text-3xl font-bold">{}</div>
+
+        <div class="dash-hero-grid">
+          <div class="glass-card dash-hero-card">
+            <div class="dash-hero-copy">
+              <div class="text-xs font-bold text-slate-500 uppercase tracking-wider">Scavenging Ratio</div>
+              <div class="flex items-baseline gap-2">
+                <span id="stat-free-pct" class="text-3xl font-bold">100%</span>
+                <span class="text-xs font-semibold text-emerald-500">free tier</span>
+              </div>
+              <div id="stat-free-sub" class="text-xs text-slate-500">0 free · 0 paid tokens</div>
+            </div>
+            <div class="dash-ring-wrap">
+              <svg viewBox="0 0 80 80" class="dash-ring-svg" aria-hidden="true">
+                <circle cx="40" cy="40" r="32" fill="none" stroke="var(--line)" stroke-width="7" />
+                <circle id="hero-ring" cx="40" cy="40" r="32" fill="none" stroke="var(--chart-free)" stroke-width="7" stroke-linecap="round" stroke-dasharray="201.06" stroke-dashoffset="0" />
+              </svg>
+              <div class="dash-ring-label" id="hero-ring-label">100%</div>
+            </div>
           </div>
-          <div class="glass-card p-5">
-            <div class="flex justify-between items-start mb-2"><span class="text-xs font-bold text-slate-500 uppercase">Total Requests</span><i class="fas fa-exchange-alt text-slate-500"></i></div>
-            <div id="stat-requests" class="text-3xl font-bold">{}</div>
-          </div>
-          <div class="glass-card p-5 metric-glow-cyan">
-            <div class="flex justify-between items-start mb-2"><span class="text-xs font-bold text-slate-500 uppercase">Total Tokens</span><i class="fas fa-coins text-cyan-400"></i></div>
-            <div id="stat-tokens" class="text-3xl font-bold">{}</div>
-          </div>
-          <div class="glass-card p-5">
-            <div class="flex justify-between items-start mb-2"><span class="text-xs font-bold text-slate-500 uppercase">Avg Latency</span><i class="fas fa-bolt text-yellow-400"></i></div>
-            <div class="text-3xl font-bold"><span id="stat-latency">{}</span><span class="text-sm font-normal text-slate-500 ml-1">ms</span></div>
-          </div>
-          <div class="glass-card p-5 metric-glow-emerald">
-            <div class="flex justify-between items-start mb-2"><span class="text-xs font-bold text-slate-500 uppercase">Estimated Spend</span><i class="fas fa-piggy-bank text-emerald-400"></i></div>
-            <div class="text-3xl font-bold"><span id="stat-spend">{}</span></div>
-            <div class="text-[10px] text-slate-500 font-mono mt-1 flex items-center gap-1" id="stat-spend-confidence-wrapper">
-                <span class="cursor-pointer text-slate-500 hover:text-cyan-400 transition-colors" id="pricing-info-icon" onclick="togglePricingInfo()" title="Pricing source details">&#9432;</span>
-                <span id="pricing-info-tooltip" class="hidden absolute z-50 bg-slate-800 border border-slate-600 rounded-lg p-3 text-xs text-slate-300 max-w-xs shadow-xl leading-relaxed" style="margin-top: 6rem;"></span>
+
+          <div class="dash-kpi-grid">
+            <div class="glass-card dash-kpi-card">
+              <div class="dash-kpi-head"><span class="text-xs font-bold text-slate-500">Total Requests</span></div>
+              <div id="stat-requests" class="text-3xl font-bold">{}</div>
+              <svg id="spark-requests" viewBox="0 0 120 26" class="dash-spark-svg" aria-hidden="true"></svg>
+            </div>
+            <div class="glass-card dash-kpi-card">
+              <div class="dash-kpi-head"><span class="text-xs font-bold text-slate-500">Total Tokens</span></div>
+              <div id="stat-tokens" class="text-3xl font-bold">{}</div>
+              <svg id="spark-tokens" viewBox="0 0 120 26" class="dash-spark-svg" aria-hidden="true"></svg>
+            </div>
+            <div class="glass-card dash-kpi-card">
+              <div class="dash-kpi-head"><span class="text-xs font-bold text-slate-500">Avg Latency</span></div>
+              <div class="text-3xl font-bold"><span id="stat-latency">{}</span><span class="text-sm font-normal text-slate-500 ml-1">ms</span></div>
+              <svg id="spark-latency" viewBox="0 0 120 26" class="dash-spark-svg" aria-hidden="true"></svg>
+            </div>
+            <div class="glass-card dash-kpi-card">
+              <div class="dash-kpi-head"><span class="text-xs font-bold text-slate-500">Estimated Spend</span></div>
+              <div class="text-3xl font-bold"><span id="stat-spend">{}</span></div>
+              <div class="dash-spend-meta" id="stat-spend-confidence-wrapper">
+                  <button type="button" class="dash-info-btn" id="pricing-info-icon" onclick="togglePricingInfo(event)" aria-label="Pricing source details" aria-expanded="false" aria-controls="pricing-info-tooltip" title="Pricing source details">&#9432;</button>
+                  <span id="pricing-confidence-inline" class="truncate text-xs text-slate-500"></span>
+                  <div id="pricing-info-tooltip" role="region" aria-label="Pricing sources" class="hidden fixed z-50 text-xs"></div>
+              </div>
             </div>
           </div>
         </div>
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div class="lg:col-span-2 glass-card p-6">
-            <div class="flex items-center justify-between mb-6">
-                <h3 class="font-bold text-slate-300">Token usage</h3>
-                <div class="text-[10px] text-slate-500 font-mono" id="traffic-period-label">PAST 24 HOURS</div>
+
+        <div class="dash-charts-grid">
+          <div class="glass-card p-6">
+            <div class="dash-card-head">
+                <div>
+                  <h2 class="font-bold">Token Usage Over Time</h2>
+                  <div class="text-xs text-slate-500 font-mono" id="traffic-period-label">PAST 24 HOURS</div>
+                </div>
+                <div class="chart-key" id="trafficChartLegend">
+                  <label class="dash-series-toggle" for="toggle-series-free">
+                    <input type="checkbox" id="toggle-series-free" aria-label="Show scavenged free tokens" checked onchange="redrawAreaFromCache()" style="accent-color:var(--chart-free)" />
+                    <span class="dash-series-swatch" style="background:var(--chart-free)"></span>
+                    <span id="legend-free-val">0 free</span>
+                  </label>
+                  <label class="dash-series-toggle" for="toggle-series-paid">
+                    <input type="checkbox" id="toggle-series-paid" aria-label="Show paid overflow tokens" checked onchange="redrawAreaFromCache()" style="accent-color:var(--chart-paid)" />
+                    <span class="dash-series-swatch" style="background:var(--chart-paid)"></span>
+                    <span id="legend-paid-val">0 paid</span>
+                  </label>
+                </div>
             </div>
-            <div class="h-64"><div id="trafficChart"></div></div>
+            <div id="trafficChart"></div>
           </div>
-          <div class="lg:col-span-1 glass-card p-6">
-            <h3 class="font-bold text-slate-300 mb-6">Tokens by provider</h3>
-            <div class="h-64 flex flex-col justify-between"><div id="providerChart"></div></div>
+          <div class="glass-card p-6 flex flex-col">
+            <div class="dash-card-head">
+              <h2 class="font-bold">Provider Share</h2>
+              <span class="text-xs text-slate-500">Hover to inspect</span>
+            </div>
+            <div id="providerChart" class="flex-1 flex flex-col justify-center"></div>
           </div>
         </div>
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+        <div class="dash-bottom-grid">
           <div class="glass-card overflow-hidden">
-            <div class="px-6 py-4 border-b border-white/5 flex items-center justify-between bg-white/[0.02]">
-              <h3 class="font-bold text-sm">Priority Routing Chains</h3>
+            <div class="px-5 py-4 border-b border-white/5 flex items-center justify-between">
+              <h2 class="font-bold text-sm">Priority Routing Chain</h2>
+              <span class="text-xs text-slate-500 font-mono">Avg latency</span>
             </div>
             <div class="p-0 overflow-x-auto">
-              <table class="w-full text-left text-xs"><thead class="text-slate-500 border-b border-white/5 bg-white/[0.01]"><tr><th class="px-6 py-3">Provider</th><th class="px-6 py-3">Status</th><th class="px-6 py-3">Latency</th></tr></thead><tbody class="divide-y divide-white/5">{}</tbody></table>
+              <table class="w-full text-left text-xs"><thead><tr><th class="px-5 py-3">Provider</th><th class="px-5 py-3">Status</th><th class="px-5 py-3 text-right">Latency</th></tr></thead><tbody>{}</tbody></table>
             </div>
           </div>
           <div class="glass-card overflow-hidden flex flex-col h-full">
-            <div class="px-6 py-4 border-b border-white/5 flex items-center justify-between bg-white/[0.02]"><h3 class="font-bold text-sm">System Stream</h3><div class="flex gap-2"><span class="w-2 h-2 rounded-full bg-emerald-500"></span><span class="w-2 h-2 rounded-full bg-slate-700"></span></div></div>
-            <div id="logs" class="p-4 bg-[#010409] font-mono text-[10px] leading-relaxed overflow-y-auto h-64 text-slate-400"></div>
+            <div class="px-5 py-4 border-b border-white/5 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2"><span class="dash-status-dot"></span><h2 class="font-bold text-sm">Live Routing Stream</h2></div>
+              <div class="dash-stream-filters">
+                <button type="button" class="dash-filter-btn active" onclick="setStreamFilter('all', this)">All</button>
+                <button type="button" class="dash-filter-btn" onclick="setStreamFilter('routing', this)">Routing</button>
+                <button type="button" class="dash-filter-btn" onclick="setStreamFilter('paid', this)">Paid</button>
+                <button type="button" class="dash-filter-btn" onclick="setStreamFilter('errors', this)">Errors</button>
+                <button type="button" class="dash-filter-btn" id="dash-stream-pause" onclick="toggleStreamPause()">Pause</button>
+              </div>
+            </div>
+            <div id="logs" class="dash-stream-body" aria-live="polite"></div>
           </div>
         </div>
     "##,
-        config.providers.iter().filter(|p| p.enabled).count(),
+        active_provider_count,
+        routing_mode_label,
         format_number(request_count),
         format_number(total_tokens),
         avg_latency,
@@ -599,8 +735,103 @@ pub async fn render_dashboard(state: &AppState) -> String {
         provider_rows
     );
 
+    let provider_latency_list_json = serde_json::to_string(
+        &ordered_providers
+            .iter()
+            .filter_map(|p| provider_latencies.get(&p.id).copied())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|_| "[]".into());
+
+    #[derive(sqlx::FromRow)]
+    struct RecentStreamRow {
+        received_at: String,
+        provider: String,
+        model: String,
+        status: String,
+        latency_ms: i64,
+        fallback_count: i64,
+        tokens: i64,
+        free_tier: bool,
+        error_code: String,
+    }
+
+    let recent_stream_rows: Vec<RecentStreamRow> = sqlx::query_as(
+        "SELECT r.received_at, \
+                COALESCE(r.selected_provider_id, 'router') AS provider, \
+                COALESCE(r.selected_model_id, r.requested_model, '') AS model, \
+                r.status, \
+                COALESCE(r.latency_ms, 0) AS latency_ms, \
+                COALESCE(r.fallback_count, 0) AS fallback_count, \
+                COALESCE(u.input_tokens + u.output_tokens, 0) AS tokens, \
+                COALESCE(u.free_tier, 1) AS free_tier, \
+                COALESCE(r.error_code, '') AS error_code \
+         FROM request_log r \
+         LEFT JOIN usage_events u ON u.request_id = r.request_id \
+         ORDER BY r.received_at DESC \
+         LIMIT 12",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let initial_stream_events_json = serde_json::to_string(
+        &recent_stream_rows
+            .into_iter()
+            .map(|row| {
+                let short_ts = row
+                    .received_at
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or(&row.received_at)
+                    .to_string();
+                let is_err = row.status != "success";
+                let kind = if is_err {
+                    "error"
+                } else if !row.free_tier {
+                    "paid"
+                } else if row.fallback_count > 0 {
+                    "fallback"
+                } else {
+                    "free"
+                };
+                let note = if is_err {
+                    if row.error_code.is_empty() {
+                        row.status.clone()
+                    } else {
+                        row.error_code
+                    }
+                } else if row.fallback_count > 0 {
+                    format!("fallback ({})", row.fallback_count)
+                } else if !row.free_tier {
+                    "paid route".to_string()
+                } else {
+                    "free-first".to_string()
+                };
+                serde_json::json!({
+                    "ts": short_ts,
+                    "kind": kind,
+                    "provider": row.provider,
+                    "model": row.model,
+                    "tokens": row.tokens,
+                    "latency_ms": row.latency_ms,
+                    "note": note,
+                    "is_routing": true,
+                    "is_error": is_err,
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|_| "[]".into())
+    .replace('<', r"\u003c");
+
     let scripts = format!(
         r##"<script>
+      const providerTiers = {provider_tiers};
+      const providerLatencySeries = {provider_latency_series};
+      const initialStreamEvents = {initial_stream_events};
+      const DONUT_COLORS = ['var(--chart-free)','var(--chart-3)','var(--chart-4)','var(--chart-5)','var(--chart-paid)','var(--chart-6)'];
+      let lastTrafficData = null;
 
       const attention=document.getElementById('attention');
       const issues=Array.from(document.querySelectorAll('tbody tr')).filter(row=>/Unhealthy|Degraded/.test(row.textContent));
@@ -609,53 +840,323 @@ pub async fn render_dashboard(state: &AppState) -> String {
           attention.href='/ui/health';
           attention.hidden=false;
       }}
-      function initCharts(traffic,providers) {{
-          const plot = document.getElementById('trafficChart');
-          const labels = traffic.labels || [];
-          const free = traffic.free_tokens || [];
-          const paid = traffic.paid_tokens || [];
-          const peak = Math.max(1,...labels.map((_,i)=>(free[i]||0)+(paid[i]||0)));
-          const bars = document.createElement('div');
-          bars.className='traffic-bars';
-          labels.forEach((label,i)=>{{
-              const bar=document.createElement('div');
-              bar.title=label+' · '+(free[i]||0)+' free · '+(paid[i]||0)+' paid';
-              bar.setAttribute('aria-label',bar.title);
-              bar.tabIndex=0;
-            const showValue=()=>range.textContent=bar.title;
-            bar.onfocus=bar.onmouseenter=bar.onclick=showValue;
-              for(const value of [paid[i],free[i]]) {{
-                  const segment=document.createElement('span');
-                  segment.style.height=(value||0)*100/peak+'%';
-                  bar.append(segment);
+
+      function fmtCompact(n) {{
+          if (n >= 1000000) return (n/1000000).toFixed(1).replace(/\.0$/,'') + 'M';
+          if (n >= 1000) return (n/1000).toFixed(1).replace(/\.0$/,'') + 'k';
+          return String(Math.round(n));
+      }}
+
+      function formatSpendSmart(usd) {{
+          const val = Number(usd) || 0;
+          if (val === 0) return '$0.00';
+          if (val > 0 && val < 0.0001) return '<$0.0001';
+          if (val < 0.01) return '$' + val.toFixed(4);
+          return new Intl.NumberFormat('en-US', {{ style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 4 }}).format(val);
+      }}
+
+      // Expand sparse backend buckets into a continuous time series so the area chart
+      // and KPI sparklines always render full curves rather than a single narrow bar.
+      function expandTrafficSeries(traffic, period) {{
+          const rawLabels = traffic.labels || [];
+          const rawFree = (traffic.free_tokens || []).map(v => Number(v) || 0);
+          const rawPaid = (traffic.paid_tokens || []).map(v => Number(v) || 0);
+          if (!rawLabels.length) return {{ labels: [], free: [], paid: [] }};
+
+          const byLabel = new Map();
+          rawLabels.forEach((lbl, i) => {{
+              const prev = byLabel.get(lbl) || {{ f: 0, p: 0 }};
+              byLabel.set(lbl, {{ f: prev.f + rawFree[i], p: prev.p + rawPaid[i] }});
+          }});
+
+          if (period === '24h' && rawLabels.length < 12) {{
+              const hourMatch = /^(\d{{1,2}}):00$/.exec(rawLabels[rawLabels.length - 1]);
+              const endHour = hourMatch ? Number(hourMatch[1]) : new Date().getUTCHours();
+              const labels = [], free = [], paid = [];
+              for (let offset = 11; offset >= 0; offset--) {{
+                  const h = (endHour - offset + 24) % 24;
+                  const lbl = String(h).padStart(2, '0') + ':00';
+                  const entry = byLabel.get(lbl) || {{ f: 0, p: 0 }};
+                  labels.push(lbl);
+                  free.push(entry.f);
+                  paid.push(entry.p);
               }}
-              bars.append(bar);
-          }});
-          const totals = document.createElement('div');
-          totals.className='chart-key';
-          const total = values=>values.reduce((sum,n)=>sum+n,0).toLocaleString();
-          for (const [values,label] of [[free,'free'],[paid,'paid']]) {{
-              const key=document.createElement('span');
-              key.textContent=total(values)+' '+label;
-              totals.append(key);
+              return {{ labels, free, paid }};
           }}
-          const range=document.createElement('small');
-          range.textContent=labels.length>1 ? labels[0]+'  –  '+labels[labels.length-1] : labels[0] || 'No usage yet';
-          plot.replaceChildren(totals,bars,range);
-          const list=document.getElementById('providerChart');
-          list.replaceChildren();
-          const counts=providers.data||[];
-          (providers.labels||[]).forEach((label,i)=>{{
-              const row=document.createElement('div');
-              row.textContent=label+' · '+counts[i].toLocaleString();
-              const meter=document.createElement('progress');
-              meter.setAttribute('aria-label',label);
-              meter.max=Math.max(1,...counts);
-              meter.value=counts[i];
-              row.append(meter);
-              list.append(row);
+
+          if (rawLabels.length === 1) {{
+              return {{
+                  labels: ['Earlier', rawLabels[0], 'Now'],
+                  free: [0, rawFree[0], 0],
+                  paid: [0, rawPaid[0], 0],
+              }};
+          }}
+
+          return {{ labels: rawLabels, free: rawFree, paid: rawPaid }};
+      }}
+
+      function renderSparkline(svgId, values, color) {{
+          const svg = document.getElementById(svgId);
+          if (!svg) return;
+          let clean = (values || []).map(v => Number(v) || 0);
+          if (clean.length === 0) clean = [0, 0, 0, 0];
+          else if (clean.length === 1) clean = [0, clean[0], clean[0]];
+          const min = Math.min(...clean), max = Math.max(...clean);
+          const span = Math.max(1, max - min);
+          const pts = clean.map((v, i) => [
+              (i / (clean.length - 1)) * 120,
+              max === min ? 18 : 23 - ((v - min) / span) * 19
+          ]);
+          const line = pts.map((p, i) => `${{i === 0 ? 'M' : 'L'}} ${{p[0].toFixed(1)}} ${{p[1].toFixed(1)}}`).join(' ');
+          const area = `${{line}} L 120 26 L 0 26 Z`;
+          const gid = svgId + '-grad';
+          svg.innerHTML = `<defs><linearGradient id="${{gid}}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${{color}}" stop-opacity="0.3"/><stop offset="100%" stop-color="${{color}}" stop-opacity="0"/></linearGradient></defs><path d="${{area}}" fill="url(#${{gid}})"/><path d="${{line}}" fill="none" stroke="${{color}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
+      }}
+
+      function updateHeroRatio(free, paid) {{
+          const freeSum = free.reduce((s, n) => s + n, 0);
+          const paidSum = paid.reduce((s, n) => s + n, 0);
+          const total = freeSum + paidSum;
+          const pct = total > 0 ? (freeSum / total) * 100 : 100;
+          const pctEl = document.getElementById('stat-free-pct');
+          const subEl = document.getElementById('stat-free-sub');
+          const ringEl = document.getElementById('hero-ring');
+          const ringLbl = document.getElementById('hero-ring-label');
+          if (pctEl) pctEl.textContent = (total > 0 ? pct.toFixed(1).replace(/\.0$/, '') : '100') + '%';
+          if (ringLbl) ringLbl.textContent = Math.round(pct) + '%';
+          if (subEl) subEl.textContent = `${{fmtCompact(freeSum)}} free · ${{fmtCompact(paidSum)}} paid tokens`;
+          if (ringEl) {{
+              const circ = 2 * Math.PI * 32;
+              ringEl.setAttribute('stroke-dashoffset', (circ * (1 - pct / 100)).toFixed(1));
+          }}
+          const lf = document.getElementById('legend-free-val');
+          const lp = document.getElementById('legend-paid-val');
+          if (lf) lf.textContent = freeSum.toLocaleString() + ' free';
+          if (lp) lp.textContent = paidSum.toLocaleString() + ' paid';
+      }}
+
+      function renderAreaChart(traffic) {{
+          lastTrafficData = traffic;
+          const plot = document.getElementById('trafficChart');
+          const expanded = expandTrafficSeries(traffic, currentAnalyticsPeriod);
+          const labels = expanded.labels;
+          const free = expanded.free;
+          const paid = expanded.paid;
+          const showFree = document.getElementById('toggle-series-free')?.checked !== false;
+          const showPaid = document.getElementById('toggle-series-paid')?.checked !== false;
+          const count = labels.length;
+
+          updateHeroRatio(free, paid);
+          const combined = labels.map((_, i) => free[i] + paid[i]);
+          renderSparkline('spark-tokens', combined, 'var(--chart-free)');
+          renderSparkline('spark-requests', combined.map(v => v > 0 ? Math.max(1, Math.round(Math.sqrt(v))) : 0), 'var(--chart-3)');
+          renderSparkline('spark-latency', providerLatencySeries.length >= 2 ? providerLatencySeries : [0, Number(document.getElementById('stat-latency')?.innerText) || 0], 'var(--chart-4)');
+
+          const wrap = document.createElement('div');
+          wrap.className = 'traffic-area-wrap';
+
+          if (!count) {{
+              const empty = document.createElement('div');
+              empty.className = 'text-xs text-slate-500 py-16 text-center';
+              empty.textContent = 'No token usage recorded in this period yet.';
+              wrap.append(empty);
+          }} else {{
+              const W = 680, H = 208;
+              const padL = 44, padR = 14, padT = 14, padB = 26;
+              const plotW = W - padL - padR;
+              const plotH = H - padT - padB;
+              const activeVals = [...(showFree ? free : []), ...(showPaid ? paid : [])];
+              const peak = Math.max(1, ...activeVals);
+              const nicePeak = (() => {{
+                  const mag = Math.pow(10, Math.floor(Math.log10(peak)));
+                  const norm = peak / mag;
+                  const step = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
+                  return step * mag;
+              }})();
+              const xAt = i => count === 1 ? padL + plotW / 2 : padL + (i / (count - 1)) * plotW;
+              const yAt = v => padT + plotH - (v / nicePeak) * plotH;
+
+              const smoothLine = vals => {{
+                  const pts = vals.map((v, i) => [xAt(i), yAt(v)]);
+                  if (pts.length === 1) return `M ${{pts[0][0]}} ${{pts[0][1]}}`;
+                  let d = `M ${{pts[0][0].toFixed(1)}} ${{pts[0][1].toFixed(1)}}`;
+                  for (let i = 0; i < pts.length - 1; i++) {{
+                      const p0 = pts[Math.max(0, i - 1)];
+                      const p1 = pts[i];
+                      const p2 = pts[i + 1];
+                      const p3 = pts[Math.min(pts.length - 1, i + 2)];
+                      const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+                      const cp1y = Math.max(padT, Math.min(padT + plotH, p1[1] + (p2[1] - p0[1]) / 6));
+                      const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+                      const cp2y = Math.max(padT, Math.min(padT + plotH, p2[1] - (p3[1] - p1[1]) / 6));
+                      d += ` C ${{cp1x.toFixed(1)}} ${{cp1y.toFixed(1)}}, ${{cp2x.toFixed(1)}} ${{cp2y.toFixed(1)}}, ${{p2[0].toFixed(1)}} ${{p2[1].toFixed(1)}}`;
+                  }}
+                  return d;
+              }};
+
+              const areaPath = vals => {{
+                  const line = smoothLine(vals);
+                  const base = (padT + plotH).toFixed(1);
+                  return `${{line}} L ${{xAt(vals.length - 1).toFixed(1)}} ${{base}} L ${{xAt(0).toFixed(1)}} ${{base}} Z`;
+              }};
+
+              const gridLines = [0, 0.25, 0.5, 0.75, 1].map(frac => {{
+                  const y = (padT + plotH * (1 - frac)).toFixed(1);
+                  return `<line x1="${{padL}}" y1="${{y}}" x2="${{W - padR}}" y2="${{y}}" class="area-grid" /><text x="${{padL - 8}}" y="${{(Number(y) + 4).toFixed(1)}}" text-anchor="end" class="area-axis">${{fmtCompact(nicePeak * frac)}}</text>`;
+              }}).join('');
+
+              const xStep = Math.max(1, Math.ceil(count / 6));
+              const xLabels = labels.map((lbl, i) => {{
+                  if (i !== 0 && i !== count - 1 && i % xStep !== 0) return '';
+                  const anchor = i === 0 ? 'start' : i === count - 1 ? 'end' : 'middle';
+                  return `<text x="${{xAt(i).toFixed(1)}}" y="${{H - 6}}" text-anchor="${{anchor}}" class="area-axis">${{htmlText(lbl)}}</text>`;
+              }}).join('');
+
+              const dots = labels.map((lbl, i) => {{
+                  const cx = xAt(i).toFixed(1);
+                  const fy = yAt(free[i]).toFixed(1);
+                  const py = yAt(paid[i]).toFixed(1);
+                  const hitW = Math.max(10, plotW / count);
+                  const hx = Math.max(padL, xAt(i) - hitW / 2).toFixed(1);
+                  return `<g class="area-point" data-idx="${{i}}">
+                    ${{showFree ? `<circle cx="${{cx}}" cy="${{fy}}" r="3" class="area-dot-free" />` : ''}}
+                    ${{showPaid ? `<circle cx="${{cx}}" cy="${{py}}" r="2.8" class="area-dot-paid" />` : ''}}
+                    <rect x="${{hx}}" y="${{padT}}" width="${{hitW.toFixed(1)}}" height="${{plotH}}" fill="transparent" tabindex="0" aria-label="${{htmlText(lbl)}} · ${{free[i].toLocaleString()}} free · ${{paid[i].toLocaleString()}} paid" />
+                  </g>`;
+              }}).join('');
+
+              wrap.innerHTML = `<svg viewBox="0 0 ${{W}} ${{H}}" class="traffic-area-svg" role="img" aria-label="Token usage area chart">
+                <defs>
+                  <linearGradient id="tsFreeAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="var(--chart-free)" stop-opacity="0.34" />
+                    <stop offset="100%" stop-color="var(--chart-free)" stop-opacity="0.02" />
+                  </linearGradient>
+                  <linearGradient id="tsPaidAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="var(--chart-paid)" stop-opacity="0.26" />
+                    <stop offset="100%" stop-color="var(--chart-paid)" stop-opacity="0.01" />
+                  </linearGradient>
+                </defs>
+                ${{gridLines}}
+                ${{showFree ? `<path d="${{areaPath(free)}}" fill="url(#tsFreeAreaGrad)" /><path d="${{smoothLine(free)}}" fill="none" stroke="var(--chart-free)" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" />` : ''}}
+                ${{showPaid ? `<path d="${{areaPath(paid)}}" fill="url(#tsPaidAreaGrad)" /><path d="${{smoothLine(paid)}}" fill="none" stroke="var(--chart-paid)" stroke-width="2" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round" />` : ''}}
+                <line id="tsAreaHoverLine" x1="${{padL}}" y1="${{padT}}" x2="${{padL}}" y2="${{padT + plotH}}" class="area-hover-line" hidden />
+                ${{dots}}
+                ${{xLabels}}
+              </svg><div class="traffic-area-tooltip" id="tsAreaTooltip" hidden></div>`;
+
+              const hoverLine = wrap.querySelector('#tsAreaHoverLine');
+              const tooltip = wrap.querySelector('#tsAreaTooltip');
+              const showIdx = i => {{
+                  const cx = xAt(i);
+                  hoverLine.setAttribute('x1', cx.toFixed(1));
+                  hoverLine.setAttribute('x2', cx.toFixed(1));
+                  hoverLine.hidden = false;
+                  const bucketTotal = free[i] + paid[i];
+                  const freePct = bucketTotal ? ((free[i] / bucketTotal) * 100).toFixed(0) : '100';
+                  tooltip.innerHTML = `<div class="font-semibold">${{htmlText(labels[i])}} · ${{freePct}}% free</div><div>Free: <strong>${{free[i].toLocaleString()}}</strong></div><div>Paid: <strong>${{paid[i].toLocaleString()}}</strong></div>`;
+                  tooltip.hidden = false;
+                  const pct = (cx / W) * 100;
+                  tooltip.style.left = Math.min(82, Math.max(12, pct)) + '%';
+              }};
+              const hideTip = () => {{ hoverLine.hidden = true; tooltip.hidden = true; }};
+              wrap.querySelectorAll('.area-point').forEach(g => {{
+                  const idx = Number(g.dataset.idx);
+                  g.addEventListener('mouseenter', () => showIdx(idx));
+                  g.addEventListener('focusin', () => showIdx(idx));
+                  g.addEventListener('click', () => showIdx(idx));
+              }});
+              wrap.addEventListener('mouseleave', hideTip);
+          }}
+
+          plot.replaceChildren(wrap);
+      }}
+
+      function redrawAreaFromCache() {{
+          if (lastTrafficData) renderAreaChart(lastTrafficData);
+      }}
+
+      function renderProviderDonut(providers) {{
+          const host = document.getElementById('providerChart');
+          const labels = providers.labels || [];
+          const counts = (providers.data || []).map(v => Number(v) || 0);
+          const total = counts.reduce((s, n) => s + n, 0);
+          if (!labels.length || total === 0) {{
+              host.innerHTML = '<div class="text-xs text-slate-500 py-14 text-center">No requests during this period.</div>';
+              return;
+          }}
+          const items = labels.map((label, i) => ({{
+              label,
+              value: counts[i],
+              isPaid: providerTiers[label] === false,
+              color: providerTiers[label] === false ? 'var(--chart-paid)' : DONUT_COLORS[i % DONUT_COLORS.length]
+          }})).sort((a, b) => b.value - a.value);
+
+          const R = 54, C = 2 * Math.PI * R;
+          let offset = 0;
+          const segs = items.map((item, idx) => {{
+              const frac = item.value / total;
+              const len = items.length === 1 ? C : Math.max(2, frac * C - 2);
+              const out = `<circle class="dash-donut-seg" data-idx="${{idx}}" cx="72" cy="72" r="${{R}}" fill="none" stroke="${{item.color}}" stroke-width="16" stroke-dasharray="${{len.toFixed(2)}} ${{(C - len).toFixed(2)}}" stroke-dashoffset="${{(-offset).toFixed(2)}}" />`;
+              offset += frac * C;
+              return out;
+          }}).join('');
+
+          const legendHtml = items.map((item, idx) => {{
+              const pct = ((item.value / total) * 100).toFixed(1);
+              const paidTag = item.isPaid ? '<span class="dash-tier-pill paid">paid</span>' : '';
+              return `<div class="dash-donut-row" data-legend="${{idx}}">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="dash-series-swatch" style="background:${{item.color}};border-radius:999px;flex:0 0 auto"></span>
+                  <span class="font-mono truncate">${{htmlText(item.label)}}</span>
+                  ${{paidTag}}
+                </div>
+                <span class="font-mono text-slate-500 shrink-0">${{fmtCompact(item.value)}} · ${{pct}}%</span>
+              </div>`;
+          }}).join('');
+
+          host.innerHTML = `<div class="dash-donut-layout">
+            <div class="dash-donut-wrap">
+              <svg viewBox="0 0 144 144" class="dash-donut-svg" role="img" aria-label="Provider token distribution">${{segs}}</svg>
+              <div class="dash-donut-center">
+                <span class="dash-donut-val" id="donutCenterVal">${{fmtCompact(total)}}</span>
+                <span class="dash-donut-lbl" id="donutCenterLbl">All tokens</span>
+              </div>
+            </div>
+            <div class="dash-donut-legend">${{legendHtml}}</div>
+          </div>`;
+
+          const valEl = host.querySelector('#donutCenterVal');
+          const lblEl = host.querySelector('#donutCenterLbl');
+          const highlight = activeIdx => {{
+              host.querySelectorAll('.dash-donut-seg').forEach(s => {{
+                  const i = Number(s.dataset.idx);
+                  s.classList.toggle('dim', activeIdx !== null && i !== activeIdx);
+                  s.setAttribute('stroke-width', activeIdx === i ? '20' : '16');
+              }});
+              host.querySelectorAll('.dash-donut-row').forEach(r => {{
+                  r.classList.toggle('active', Number(r.dataset.legend) === activeIdx);
+              }});
+              if (activeIdx === null) {{
+                  valEl.textContent = fmtCompact(total);
+                  lblEl.textContent = 'All tokens';
+              }} else {{
+                  valEl.textContent = fmtCompact(items[activeIdx].value);
+                  lblEl.textContent = items[activeIdx].label;
+              }}
+          }};
+          host.querySelectorAll('.dash-donut-seg').forEach(s => {{
+              s.addEventListener('mouseenter', () => highlight(Number(s.dataset.idx)));
+              s.addEventListener('mouseleave', () => highlight(null));
           }});
-          if (!counts.length) list.textContent='No requests during this period.';
+          host.querySelectorAll('.dash-donut-row').forEach(r => {{
+              r.addEventListener('mouseenter', () => highlight(Number(r.dataset.legend)));
+              r.addEventListener('mouseleave', () => highlight(null));
+          }});
+      }}
+
+      function initCharts(traffic, providers) {{
+          renderAreaChart(traffic);
+          renderProviderDonut(providers);
       }}
 
       let currentAnalyticsPeriod = "24h";
@@ -672,14 +1173,13 @@ pub async fn render_dashboard(state: &AppState) -> String {
           if (analyticsRefreshInFlight || document.hidden) return;
           analyticsRefreshInFlight = true;
           try {{
-              const [traffic, dist, summary, metrics] = await Promise.all([
-                  fetch(`/admin/analytics/traffic?period=${{period}}`).then(r => r.json()),
-                  fetch(`/admin/analytics/distribution?period=${{period}}`).then(r => r.json()),
-                  fetch(`/admin/analytics/summary?period=${{period}}`).then(r => r.json()),
-                  fetch(`/admin/analytics/metrics?period=${{period}}`).then(r => r.json())
-              ]);
+              const data = await fetch(`/admin/analytics/dashboard?period=${{period}}`).then(r => r.json());
+              const traffic = data.traffic || {{}};
+              const dist = data.distribution || {{}};
+              const summary = data.summary || {{}};
+              const metrics = data.metrics || {{}};
 
-              initCharts(traffic,dist);
+              initCharts(traffic, dist);
               let totalTokens = 0, totalCost = 0;
               const confidences = new Set();
               (summary.series || []).forEach(s => {{
@@ -691,7 +1191,7 @@ pub async fn render_dashboard(state: &AppState) -> String {
               document.getElementById('stat-requests').innerText = (metrics.request_count || 0).toLocaleString();
               document.getElementById('stat-tokens').innerText = totalTokens.toLocaleString();
               document.getElementById('stat-latency').innerText = metrics.avg_latency || 0;
-              document.getElementById('stat-spend').innerText = new Intl.NumberFormat('en-US', {{ style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }}).format(totalCost);
+              document.getElementById('stat-spend').innerText = formatSpendSmart(totalCost);
               updatePricingConfidence(confidences);
           }} catch (error) {{
               console.warn("Dashboard analytics refresh failed", error);
@@ -713,7 +1213,6 @@ pub async fn render_dashboard(state: &AppState) -> String {
 
       function humanizeConfidence(raw) {{
           if (!raw) return 'Unknown';
-          // Handle compound codes like backfilled_current_rate:provider_published
           if (raw.startsWith('backfilled_current_rate:')) {{
               const inner = raw.slice('backfilled_current_rate:'.length);
               const label = PRICING_CONFIDENCE_LABELS[inner] || inner;
@@ -724,35 +1223,47 @@ pub async fn render_dashboard(state: &AppState) -> String {
 
       function updatePricingConfidence(confidences) {{
           const icon = document.getElementById('pricing-info-icon');
+          const inline = document.getElementById('pricing-confidence-inline');
           const tooltip = document.getElementById('pricing-info-tooltip');
           if (!confidences.size) {{
               icon.style.display = 'none';
+              if (inline) inline.textContent = '';
               return;
           }}
           icon.style.display = '';
           const parts = Array.from(confidences).filter(Boolean);
+          if (inline) {{
+              inline.textContent = parts.includes('unknown_price') ? 'partial · unpriced'
+                  : parts.every(p => p === 'free_tier') ? 'free tier'
+                  : 'estimated';
+          }}
           const lines = parts.map(c => '<div>' + htmlText(humanizeConfidence(c)) + '</div>').join('');
           tooltip.innerHTML = '<div class=\'font-bold text-cyan-400 mb-1\'>Pricing Sources</div>' + lines;
       }}
 
-      function togglePricingInfo() {{
+      function togglePricingInfo(event) {{
+          if (event) event.stopPropagation();
           const tooltip = document.getElementById('pricing-info-tooltip');
-          const isHidden = tooltip.classList.contains('hidden');
-          // Close tooltip if it was open
-          if (!isHidden) {{ tooltip.classList.add('hidden'); return; }}
-          // Position and show tooltip
           const icon = document.getElementById('pricing-info-icon');
+          const isHidden = tooltip.classList.contains('hidden');
+          if (!isHidden) {{
+              tooltip.classList.add('hidden');
+              icon.setAttribute('aria-expanded', 'false');
+              return;
+          }}
           const rect = icon.getBoundingClientRect();
+          const tipW = 270;
+          const left = Math.max(12, Math.min(window.innerWidth - tipW - 12, rect.right - tipW));
           tooltip.style.position = 'fixed';
-          tooltip.style.left = rect.right + 8 + 'px';
-          tooltip.style.top = rect.top + 'px';
-          tooltip.style.marginTop = '0';
+          tooltip.style.left = left + 'px';
+          tooltip.style.top = (rect.bottom + 8) + 'px';
           tooltip.classList.remove('hidden');
-          // Dismiss on outside click
+          icon.setAttribute('aria-expanded', 'true');
           setTimeout(() => {{
               document.addEventListener('click', function dismiss(e) {{
                   if (!tooltip.contains(e.target) && e.target !== icon) {{
                       tooltip.classList.add('hidden');
+                      icon.setAttribute('aria-expanded', 'false');
                       document.removeEventListener('click', dismiss);
                   }}
               }});
@@ -765,26 +1276,132 @@ pub async fn render_dashboard(state: &AppState) -> String {
           await refreshDashboardAnalytics(period);
       }}
 
-      initCharts({}, {});
+      const spendElInit = document.getElementById('stat-spend');
+      if (spendElInit) {{
+          const parsedSpend = parseFloat(spendElInit.innerText.replace(/[^0-9.\-]/g, ''));
+          if (!Number.isNaN(parsedSpend)) spendElInit.innerText = formatSpendSmart(parsedSpend);
+      }}
+
+      initCharts({traffic}, {dist});
+      updatePricingConfidence(new Set({initial_confidences}));
       setInterval(() => refreshDashboardAnalytics(), 30000);
-      
-      const es=new EventSource('/admin/logs/stream');
-      es.onmessage=(e)=>{{ 
-          const el=document.getElementById('logs'); 
-          const line=document.createElement('div'); 
-          line.className="mb-1"; 
-          line.textContent=e.data; 
-          el.appendChild(line); 
-          el.scrollTop=el.scrollHeight; 
-          if (el.childNodes.length > 100) el.removeChild(el.firstChild);
+
+      let dashStreamFilter = 'all';
+      let dashStreamPaused = false;
+      const dashStreamEvents = Array.isArray(initialStreamEvents) ? [...initialStreamEvents] : [];
+
+      function parseSseLineToEvent(raw) {{
+          const now = new Date();
+          const ts = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+          const text = String(raw || '').trim();
+          const lower = text.toLowerCase();
+          const isError = /error|warn|fail|status=5\d\d|status=4\d\d|route_exhausted/.test(lower);
+          const providerMatch = /provider=([a-z0-9_-]+)/i.exec(text);
+          const modelMatch = /model=([^\s]+)/i.exec(text);
+          const latMatch = /latency_ms=(\d+)/i.exec(text);
+          const statusMatch = /status=(\d+)/i.exec(text);
+          const httpMatch = /^\[HTTP\]\s+(GET|POST|PUT|DELETE|PATCH)\s+([^\s]+)/i.exec(text);
+          const provider = providerMatch ? providerMatch[1] : (httpMatch ? httpMatch[1] : (isError ? 'error' : 'system'));
+          const isPaid = providerMatch && providerTiers[provider] === false;
+          const isRouting = Boolean(providerMatch || modelMatch || /\/v1\/|route|completion|stream|usage|discovery/.test(lower));
+          const kind = isError ? 'error' : isPaid ? 'paid' : providerMatch ? 'free' : 'system';
+          const model = modelMatch ? modelMatch[1] : (httpMatch ? httpMatch[2] : text.replace(/^\[(INFO|WARN|ERROR|HTTP)\]\s*/i, ''));
+          const note = statusMatch ? `HTTP ${{statusMatch[1]}}` : (isError ? 'error' : isPaid ? 'paid' : 'live');
+          return {{
+              ts,
+              kind,
+              provider,
+              model,
+              tokens: 0,
+              latency_ms: latMatch ? Number(latMatch[1]) : null,
+              note,
+              is_routing: isRouting,
+              is_error: isError,
+          }};
+      }}
+
+      function matchesStreamFilter(ev) {{
+          if (dashStreamFilter === 'errors') return Boolean(ev.is_error || ev.kind === 'error');
+          if (dashStreamFilter === 'paid') return ev.kind === 'paid';
+          if (dashStreamFilter === 'routing') return Boolean(ev.is_routing);
+          return true;
+      }}
+
+      function fmtLatency(ms) {{
+          if (ms === null || ms === undefined) return '';
+          return ms >= 1000 ? (ms / 1000).toFixed(2) + 's' : ms + 'ms';
+      }}
+
+      function renderDashStream() {{
+          const el = document.getElementById('logs');
+          if (!el) return;
+          const visible = dashStreamEvents.filter(matchesStreamFilter);
+          if (!visible.length) {{
+              el.innerHTML = `<div class="text-xs text-slate-500 py-8 text-center">${{dashStreamEvents.length ? 'No matching events for this filter.' : 'Waiting for live events…'}}</div>`;
+              return;
+          }}
+          el.innerHTML = visible.map(ev => {{
+              const badgeCls = ev.kind === 'paid' ? 'paid' : ev.kind === 'error' ? 'error' : ev.kind === 'system' ? 'system' : '';
+              const tokHtml = ev.tokens > 0 ? `<span class="dash-stream-tok">${{fmtCompact(ev.tokens)}} tok</span>` : '';
+              const latText = fmtLatency(ev.latency_ms);
+              const latHtml = latText ? `<span>${{htmlText(latText)}}</span>` : '';
+              return `<div class="dash-stream-card">
+                <div class="dash-stream-left">
+                  <span class="dash-stream-ts">${{htmlText(ev.ts)}}</span>
+                  <span class="dash-stream-badge ${{badgeCls}}">${{htmlText(ev.provider)}}</span>
+                  <span class="dash-stream-model" title="${{htmlText(ev.model)}}">${{htmlText(ev.model)}}</span>
+                </div>
+                <div class="dash-stream-right">
+                  <span>${{htmlText(ev.note)}}</span>
+                  ${{tokHtml}}
+                  ${{latHtml}}
+                </div>
+              </div>`;
+          }}).join('');
+      }}
+
+      function setStreamFilter(mode, btn) {{
+          dashStreamFilter = mode;
+          document.querySelectorAll('.dash-stream-filters .dash-filter-btn').forEach(b => {{
+              if (b.id !== 'dash-stream-pause') b.classList.remove('active');
+          }});
+          if (btn) btn.classList.add('active');
+          renderDashStream();
+      }}
+      function toggleStreamPause() {{
+          dashStreamPaused = !dashStreamPaused;
+          const btn = document.getElementById('dash-stream-pause');
+          if (btn) {{
+              btn.textContent = dashStreamPaused ? 'Resume' : 'Pause';
+              btn.classList.toggle('active', dashStreamPaused);
+          }}
+          if (!dashStreamPaused) renderDashStream();
+      }}
+      renderDashStream();
+
+      const es = new EventSource('/admin/logs/stream');
+      es.onmessage = (e) => {{
+          const line = String(e.data || '');
+          // Skip noisy stream-self-connect echoes from cluttering routing cards.
+          if (line.includes('/admin/logs/stream') || line.includes('/favicon.ico')) return;
+          dashStreamEvents.unshift(parseSseLineToEvent(line));
+          if (dashStreamEvents.length > 120) dashStreamEvents.pop();
+          if (!dashStreamPaused) renderDashStream();
       }};
     </script>"##,
-        serde_json::to_string(&hourly_traffic)
+        provider_tiers = provider_tiers_json,
+        provider_latency_series = provider_latency_list_json,
+        initial_stream_events = initial_stream_events_json,
+        traffic = serde_json::to_string(&hourly_traffic)
             .unwrap_or("{}".into())
             .replace('<', r"\u003c"),
-        serde_json::to_string(&provider_dist)
+        dist = serde_json::to_string(&provider_dist)
             .unwrap_or("{}".into())
-            .replace('<', r"\u003c")
+            .replace('<', r"\u003c"),
+        initial_confidences =
+            serde_json::to_string(&initial_confidences.into_iter().collect::<Vec<_>>())
+                .unwrap_or_else(|_| "[]".into())
+                .replace('<', r"\u003c")
     );
 
     render_shell("Dashboard", "dashboard", &content, &scripts, state)
@@ -2622,7 +3239,25 @@ pub async fn render_audit(state: &AppState) -> String {
 /// Render the interactive Chat Tester page.
 pub async fn render_chat(state: &AppState) -> String {
     let models = crate::discovery::merge::get_all_models(state).await;
-    let models_json = serde_json::to_string(&models)
+    let light_models: Vec<serde_json::Value> = models
+        .get("models")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|m| {
+                    serde_json::json!({
+                        "provider_id": m.get("provider_id"),
+                        "upstream_model_id": m.get("upstream_model_id"),
+                        "public_model_id": m.get("public_model_id"),
+                        "enabled": m.get("enabled"),
+                        "supports_chat": m.get("supports_chat"),
+                        "free_tier": m.get("free_tier"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let models_json = serde_json::to_string(&serde_json::json!({ "models": light_models }))
         .unwrap_or("{}".into())
         .replace('<', r"\u003c");
 
@@ -2632,29 +3267,42 @@ pub async fn render_chat(state: &AppState) -> String {
       <!-- Sidebar: settings -->
       <div class="w-72 shrink-0 flex flex-col gap-4">
         <div class="glass-card p-5 flex flex-col gap-4">
-          <h3 class="font-bold text-sm text-slate-300 uppercase tracking-wider">Model</h3>
+          <h2 class="font-bold text-sm text-slate-300 uppercase tracking-wider">Model</h2>
           <div>
-            <label class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Provider</label>
+            <label for="chatProvider" class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Provider</label>
             <select id="chatProvider" class="w-full" onchange="onProviderChange()"><option value="">Auto (Router decides)</option></select>
           </div>
-          <div>
-            <label class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Model</label>
-            <select id="chatModel" class="w-full"><option value="">Default</option></select>
+          <div class="chat-model-field relative">
+            <label for="chatModelTrigger" class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Model</label>
+            <select id="chatModel" class="sr-only" tabindex="-1" aria-hidden="true" onchange="syncChatModelDisplay()"><option value="">Default</option></select>
+            <div class="chat-select-control">
+              <button type="button" id="chatModelTrigger" class="project-combobox chat-select-trigger w-full" role="combobox" aria-haspopup="listbox" aria-controls="chatModelDropdown" aria-expanded="false" onclick="toggleChatModelDropdown()">
+                <span id="chatModelLabel" class="chat-select-label">Default</span>
+              </button>
+              <button type="button" id="chatModelClear" class="chat-select-clear hidden" aria-label="Clear model selection" onclick="clearChatModel(event)">&times;</button>
+              <span class="chat-select-caret" aria-hidden="true">&#9662;</span>
+            </div>
+            <div id="chatModelDropdown" class="project-combobox-options chat-select-dropdown hidden">
+              <div class="chat-select-search-wrap">
+                <input id="chatModelSearch" type="text" class="chat-select-search" placeholder="Search models..." autocomplete="off" aria-label="Search models" oninput="filterChatModels()" onkeydown="handleChatModelKeydown(event)">
+              </div>
+              <div id="chatModelOptions" role="listbox" class="chat-select-list"></div>
+            </div>
           </div>
         </div>
 
         <div class="glass-card p-5 flex flex-col gap-4">
-          <h3 class="font-bold text-sm text-slate-300 uppercase tracking-wider">Parameters</h3>
+          <h2 class="font-bold text-sm text-slate-300 uppercase tracking-wider">Parameters</h2>
           <div>
-            <label class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Temperature <span id="tempVal" class="text-white">0.7</span></label>
+            <label for="temperature" class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Temperature <span id="tempVal" class="text-white">0.7</span></label>
             <input type="range" id="temperature" min="0" max="2" step="0.05" value="0.7" class="w-full accent-[#D35400]" oninput="document.getElementById('tempVal').innerText=this.value">
           </div>
           <div>
-            <label class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Max Tokens</label>
+            <label for="maxTokens" class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Max Tokens</label>
             <input type="number" id="maxTokens" value="1024" min="1" max="32768" class="w-full">
           </div>
           <div>
-            <label class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Stream</label>
+            <label for="useStream" class="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Stream</label>
             <label class="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" id="useStream" checked class="accent-[#D35400]">
               <span class="text-sm text-slate-400">Enable streaming</span>
@@ -2663,7 +3311,7 @@ pub async fn render_chat(state: &AppState) -> String {
         </div>
 
         <div class="glass-card p-5 flex flex-col gap-3">
-          <h3 class="font-bold text-sm text-slate-300 uppercase tracking-wider">System Prompt</h3>
+          <h2 class="font-bold text-sm text-slate-300 uppercase tracking-wider">System Prompt</h2>
           <textarea id="systemPrompt" class="w-full h-28 text-xs resize-none" placeholder="You are a helpful assistant..."></textarea>
         </div>
 
@@ -2722,32 +3370,195 @@ pub async fn render_chat(state: &AppState) -> String {
     // Populate provider dropdown
     const providerSel = document.getElementById('chatProvider');
     const modelSel = document.getElementById('chatModel');
-    const providers = [...new Set(allModels.map(m => m.provider_id).filter(Boolean))];
+    const modelTrigger = document.getElementById('chatModelTrigger');
+    const modelLabel = document.getElementById('chatModelLabel');
+    const modelClear = document.getElementById('chatModelClear');
+    const modelDropdown = document.getElementById('chatModelDropdown');
+    const modelSearch = document.getElementById('chatModelSearch');
+    const modelOptionsEl = document.getElementById('chatModelOptions');
+    let chatModelOpen = false;
+    let highlightedChatModelIndex = -1;
+    let visibleChatModelOptions = [];
+
+    const providers = [...new Set(allModels.map(m => m.provider_id).filter(Boolean))].sort();
     providers.forEach(p => {{
         const opt = document.createElement('option');
         opt.value = p; opt.text = p;
         providerSel.appendChild(opt);
     }});
 
-    function onProviderChange() {{
-        const prov = providerSel.value;
-        modelSel.innerHTML = '<option value="">Default</option>';
-        const filtered = modelsForCurrentSelection();
-        filtered.forEach(m => {{
-            const opt = document.createElement('option');
-            opt.value = m.upstream_model_id || '';
-            opt.text = m.upstream_model_id || '';
-            modelSel.appendChild(opt);
-        }});
+    function escChatHtml(value) {{
+        return String(value ?? '').replace(/[&<>"']/g, ch => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[ch]));
     }}
 
     function modelsForCurrentSelection() {{
         const prov = providerSel.value;
-        return allModels.filter(m =>
-            m.enabled !== false &&
-            m.supports_chat !== false &&
-            (!prov || m.provider_id === prov)
-        );
+        return allModels
+            .filter(m =>
+                m.enabled !== false &&
+                m.supports_chat !== false &&
+                (!prov || m.provider_id === prov)
+            )
+            .sort((a, b) => (a.upstream_model_id || '').localeCompare(b.upstream_model_id || ''));
+    }}
+
+    function chatModelOptionList() {{
+        const query = (modelSearch.value || '').trim().toLowerCase();
+        const prov = providerSel.value;
+        const filtered = modelsForCurrentSelection().filter(m => {{
+            if (!query) return true;
+            const id = (m.upstream_model_id || '').toLowerCase();
+            const pub = (m.public_model_id || '').toLowerCase();
+            const p = (m.provider_id || '').toLowerCase();
+            return id.includes(query) || pub.includes(query) || p.includes(query);
+        }});
+        const list = [];
+        if (!query) {{
+            list.push({{ value: '', label: 'Default (first available)', provider: '' }});
+        }}
+        const seen = new Set();
+        for (const m of filtered) {{
+            const id = m.upstream_model_id || '';
+            if (!id) continue;
+            const dedupKey = prov ? id : `${{m.provider_id}}::${{id}}`;
+            if (seen.has(dedupKey)) continue;
+            seen.add(dedupKey);
+            list.push({{ value: id, label: id, provider: prov ? '' : (m.provider_id || '') }});
+        }}
+        return list;
+    }}
+
+    function syncChatModelDisplay() {{
+        const val = modelSel.value;
+        modelLabel.textContent = val || 'Default';
+        modelLabel.title = val || 'Default';
+        modelClear.classList.toggle('hidden', !val);
+        modelTrigger.classList.toggle('has-value', Boolean(val));
+    }}
+
+    function renderChatModelOptions() {{
+        visibleChatModelOptions = chatModelOptionList();
+        const current = modelSel.value;
+        if (visibleChatModelOptions.length === 0) {{
+            highlightedChatModelIndex = -1;
+            modelOptionsEl.innerHTML = '<div class="chat-select-empty">No matching models</div>';
+            return;
+        }}
+        if (highlightedChatModelIndex < 0 || highlightedChatModelIndex >= visibleChatModelOptions.length) {{
+            const selectedIdx = visibleChatModelOptions.findIndex(o => o.value === current);
+            highlightedChatModelIndex = selectedIdx >= 0 ? selectedIdx : 0;
+        }}
+        modelOptionsEl.innerHTML = visibleChatModelOptions.map((opt, idx) => {{
+            const isSelected = opt.value === current;
+            const isActive = idx === highlightedChatModelIndex;
+            const providerBadge = opt.provider
+                ? `<span class="chat-select-provider">${{escChatHtml(opt.provider)}}</span>`
+                : '';
+            return `<button type="button" class="project-combobox-option chat-select-option ${{isActive ? 'active' : ''}} ${{isSelected ? 'selected' : ''}}" role="option" aria-selected="${{isSelected}}" data-idx="${{idx}}" onmouseenter="highlightedChatModelIndex=${{idx}}" onclick="selectChatModel(${{idx}})"><span class="chat-select-option-name">${{escChatHtml(opt.label)}}</span>${{providerBadge}}</button>`;
+        }}).join('');
+        const activeBtn = modelOptionsEl.querySelector('.project-combobox-option.active');
+        if (activeBtn) activeBtn.scrollIntoView({{ block: 'nearest' }});
+    }}
+
+    function openChatModelDropdown() {{
+        chatModelOpen = true;
+        modelSearch.value = '';
+        highlightedChatModelIndex = -1;
+        renderChatModelOptions();
+        modelDropdown.classList.remove('hidden');
+        modelTrigger.setAttribute('aria-expanded', 'true');
+        requestAnimationFrame(() => modelSearch.focus());
+    }}
+
+    function closeChatModelDropdown() {{
+        chatModelOpen = false;
+        modelDropdown.classList.add('hidden');
+        modelTrigger.setAttribute('aria-expanded', 'false');
+    }}
+
+    function toggleChatModelDropdown() {{
+        if (chatModelOpen) closeChatModelDropdown();
+        else openChatModelDropdown();
+    }}
+
+    function filterChatModels() {{
+        highlightedChatModelIndex = 0;
+        renderChatModelOptions();
+    }}
+
+    function selectChatModel(idx) {{
+        const opt = visibleChatModelOptions[idx];
+        if (!opt) return;
+        if (opt.value && !Array.from(modelSel.options).some(o => o.value === opt.value)) {{
+            const extra = document.createElement('option');
+            extra.value = opt.value;
+            extra.text = opt.value;
+            modelSel.appendChild(extra);
+        }}
+        modelSel.value = opt.value;
+        syncChatModelDisplay();
+        closeChatModelDropdown();
+        requestAnimationFrame(() => modelTrigger.focus());
+    }}
+
+    function clearChatModel(event) {{
+        if (event) {{
+            event.preventDefault();
+            event.stopPropagation();
+        }}
+        modelSel.value = '';
+        syncChatModelDisplay();
+        if (chatModelOpen) renderChatModelOptions();
+    }}
+
+    function handleChatModelKeydown(event) {{
+        if (event.key === 'ArrowDown') {{
+            event.preventDefault();
+            if (visibleChatModelOptions.length > 0) {{
+                highlightedChatModelIndex = Math.min(visibleChatModelOptions.length - 1, highlightedChatModelIndex + 1);
+                renderChatModelOptions();
+            }}
+        }} else if (event.key === 'ArrowUp') {{
+            event.preventDefault();
+            if (visibleChatModelOptions.length > 0) {{
+                highlightedChatModelIndex = Math.max(0, highlightedChatModelIndex - 1);
+                renderChatModelOptions();
+            }}
+        }} else if (event.key === 'Enter') {{
+            if (highlightedChatModelIndex >= 0 && visibleChatModelOptions[highlightedChatModelIndex]) {{
+                event.preventDefault();
+                selectChatModel(highlightedChatModelIndex);
+            }}
+        }} else if (event.key === 'Escape') {{
+            event.preventDefault();
+            closeChatModelDropdown();
+            modelTrigger.focus();
+        }}
+    }}
+
+    document.addEventListener('click', (event) => {{
+        const field = document.querySelector('.chat-model-field');
+        if (chatModelOpen && field && !field.contains(event.target)) {{
+            closeChatModelDropdown();
+        }}
+    }});
+
+    function onProviderChange() {{
+        const prev = modelSel.value;
+        modelSel.innerHTML = '<option value="">Default</option>';
+        const filtered = modelsForCurrentSelection();
+        const seen = new Set();
+        filtered.forEach(m => {{
+            const id = m.upstream_model_id || '';
+            if (!id || seen.has(id)) return;
+            seen.add(id);
+            const opt = document.createElement('option');
+            opt.value = id; opt.text = id;
+            modelSel.appendChild(opt);
+        }});
+        modelSel.value = seen.has(prev) ? prev : '';
+        syncChatModelDisplay();
+        if (chatModelOpen) renderChatModelOptions();
     }}
 
     function resolveSelectedModel() {{

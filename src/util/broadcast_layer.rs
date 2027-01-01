@@ -18,17 +18,21 @@ impl BroadcastLayer {
 
 impl<S: tracing::Subscriber> Layer<S> for BroadcastLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        // Fast path: skip all formatting and allocation when no SSE clients are subscribed.
+        if self.tx.receiver_count() == 0 {
+            return;
+        }
+
         // Format a compact, human-readable line from the event.
         let meta = event.metadata();
         let level = meta.level().as_str();
         let target = meta.target();
 
-        // Collect fields into a string via a simple visitor.
+        // Collect message field via a lightweight visitor.
         let mut fields = FieldCollector::default();
         event.record(&mut fields);
 
         let line = format!("[{}] {}: {}", level, target, fields.message);
-        // Drop silently if no receivers are connected yet.
         let _ = self.tx.send(line);
     }
 }
@@ -36,7 +40,6 @@ impl<S: tracing::Subscriber> Layer<S> for BroadcastLayer {
 #[derive(Default)]
 struct FieldCollector {
     message: String,
-    extras: Vec<String>,
 }
 
 impl tracing::field::Visit for FieldCollector {
@@ -47,16 +50,12 @@ impl tracing::field::Visit for FieldCollector {
             if self.message.starts_with('"') && self.message.ends_with('"') {
                 self.message = self.message[1..self.message.len() - 1].to_string();
             }
-        } else {
-            self.extras.push(format!("{}={:?}", field.name(), value));
         }
     }
 
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
         if field.name() == "message" {
             self.message = value.to_string();
-        } else {
-            self.extras.push(format!("{}={}", field.name(), value));
         }
     }
 }

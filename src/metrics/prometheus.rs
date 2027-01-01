@@ -9,7 +9,7 @@ static METRICS: LazyLock<Mutex<MetricsRegistry>> =
 struct MetricsRegistry {
     requests: BTreeMap<(String, String, String, String), u64>,
     tokens: BTreeMap<(String, String, String), u64>,
-    latencies: BTreeMap<(String, String), Vec<f64>>,
+    latencies: BTreeMap<(String, String), (u64, f64)>,
     route_attempts: BTreeMap<(String, String, String), u64>,
     provider_health: BTreeMap<(String, String), f64>,
     breaker_states: BTreeMap<(String, String), f64>,
@@ -60,11 +60,66 @@ pub fn record_tokens(provider: &str, model: &str, token_type: &str, count: u32) 
 /// Record request latency.
 pub fn record_latency(provider: &str, endpoint: &str, latency_ms: f64) {
     if let Ok(mut metrics) = METRICS.lock() {
-        metrics
+        let entry = metrics
             .latencies
             .entry((provider.into(), endpoint.into()))
-            .or_default()
-            .push(latency_ms / 1000.0);
+            .or_default();
+        entry.0 += 1;
+        entry.1 += latency_ms / 1000.0;
+    }
+}
+
+/// Record all completion metrics for a request under a single mutex lock.
+#[allow(clippy::too_many_arguments)]
+pub fn record_completed_usage(
+    provider: &str,
+    model: &str,
+    endpoint: &str,
+    status: &str,
+    project_id: &str,
+    input_tokens: u32,
+    output_tokens: u32,
+    cost_confidence: &str,
+    amount_usd: f64,
+) {
+    if let Ok(mut metrics) = METRICS.lock() {
+        *metrics
+            .requests
+            .entry((
+                provider.into(),
+                model.into(),
+                endpoint.into(),
+                status.into(),
+            ))
+            .or_default() += 1;
+        *metrics
+            .tokens
+            .entry((provider.into(), model.into(), "input".into()))
+            .or_default() += input_tokens as u64;
+        *metrics
+            .tokens
+            .entry((provider.into(), model.into(), "output".into()))
+            .or_default() += output_tokens as u64;
+        *metrics
+            .estimated_cost
+            .entry((provider.into(), model.into(), cost_confidence.into()))
+            .or_default() += amount_usd;
+        *metrics
+            .project_requests
+            .entry((project_id.into(), endpoint.into(), status.into()))
+            .or_default() += 1;
+        *metrics
+            .project_tokens
+            .entry((project_id.into(), "input".into()))
+            .or_default() += input_tokens as u64;
+        *metrics
+            .project_tokens
+            .entry((project_id.into(), "output".into()))
+            .or_default() += output_tokens as u64;
+        *metrics
+            .project_estimated_cost
+            .entry(project_id.into())
+            .or_default() += amount_usd;
     }
 }
 
@@ -272,9 +327,8 @@ pub fn render_metrics() -> String {
     )
     .ok();
     if let Some(metrics) = metrics.as_ref() {
-        for ((provider, endpoint), values) in &metrics.latencies {
-            let sum: f64 = values.iter().sum();
-            writeln!(output, "tokenscavenger_request_latency_seconds_count{{provider=\"{provider}\",endpoint=\"{endpoint}\"}} {}", values.len()).ok();
+        for ((provider, endpoint), (count, sum)) in &metrics.latencies {
+            writeln!(output, "tokenscavenger_request_latency_seconds_count{{provider=\"{provider}\",endpoint=\"{endpoint}\"}} {count}").ok();
             writeln!(output, "tokenscavenger_request_latency_seconds_sum{{provider=\"{provider}\",endpoint=\"{endpoint}\"}} {sum}").ok();
         }
     }

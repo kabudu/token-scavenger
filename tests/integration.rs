@@ -1936,6 +1936,7 @@ async fn test_provider_contract_matrix_and_failure_classification() {
         "huggingface",
         "zai",
         "siliconflow",
+        "openai",
         "deepseek",
         "xai",
         "local",
@@ -2429,6 +2430,251 @@ async fn test_paid_deepseek_usage_records_nonzero_cost() {
     assert_eq!(row.1, "provider_published");
     assert_eq!(row.2, Some(400));
     assert_eq!(row.3, Some(600));
+}
+
+#[tokio::test]
+async fn test_paid_openai_usage_records_nonzero_cost_for_snapshot_model() {
+    let pool = SqlitePool::connect("sqlite::memory:")
+        .await
+        .expect("Failed to create in-memory SQLite");
+
+    sqlx::migrate!("src/db/migrations")
+        .run(&pool)
+        .await
+        .expect("Failed to run migrations");
+    tokenscavenger::usage::pricing_catalog::seed_builtin_pricing(&pool)
+        .await
+        .expect("Failed to seed pricing");
+
+    let state = AppState::new(
+        Config::default(),
+        pool,
+        Default::default(),
+        tokio::sync::broadcast::channel(1).0,
+    );
+
+    tokenscavenger::usage::accounting::record_usage(
+        &state,
+        tokenscavenger::usage::accounting::UsageRecord {
+            provider_id: "openai",
+            model_id: "gpt-4.1-mini-2025-04-14",
+            requested_model: "gpt-4.1-mini",
+            usage: Some(&tokenscavenger::api::openai::chat::UsageResponse {
+                prompt_tokens: 1_000,
+                completion_tokens: 500,
+                total_tokens: 1_500,
+                prompt_cache_hit_tokens: Some(400),
+                prompt_cache_miss_tokens: Some(600),
+                reasoning_tokens: None,
+            }),
+            latency_ms: 55,
+            free_tier: false,
+            request_id: "paid-openai-req-1",
+            endpoint_kind: "chat",
+            streaming: false,
+        },
+    )
+    .await
+    .expect("Failed to record OpenAI usage");
+
+    let row: (f64, String, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT estimated_cost_usd, cost_confidence, cached_input_tokens, cache_miss_input_tokens
+         FROM usage_events WHERE request_id = ?",
+    )
+    .bind("paid-openai-req-1")
+    .fetch_one(&state.db)
+    .await
+    .expect("Failed to query OpenAI paid usage");
+
+    // (400 * 0.10 + 600 * 0.40 + 500 * 1.60) / 1_000_000 = 0.00108
+    assert!((row.0 - 0.00108).abs() < 0.0000001);
+    assert_eq!(row.1, "fallback_estimate");
+    assert_eq!(row.2, Some(400));
+    assert_eq!(row.3, Some(600));
+}
+
+#[tokio::test]
+async fn test_openai_adapter_discovery_chat_and_embeddings_against_mock_server() {
+    use axum::{
+        Json, Router,
+        http::HeaderMap,
+        routing::{get, post},
+    };
+    use std::sync::{Arc, Mutex};
+    use tokenscavenger::providers::traits::{ProviderAdapter, ProviderContext};
+
+    let captured_chat_body: Arc<Mutex<Option<serde_json::Value>>> = Arc::new(Mutex::new(None));
+    let captured_auth: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let chat_body_clone = Arc::clone(&captured_chat_body);
+    let auth_clone = Arc::clone(&captured_auth);
+
+    let mock_app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(serde_json::json!({
+                    "object": "list",
+                    "data": [
+                        {"id": "gpt-5-mini", "object": "model"},
+                        {"id": "text-embedding-3-small", "object": "model"},
+                        {"id": "whisper-1", "object": "model"},
+                        {"id": "dall-e-3", "object": "model"}
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(
+                move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+                    let chat_body_clone = Arc::clone(&chat_body_clone);
+                    let auth_clone = Arc::clone(&auth_clone);
+                    async move {
+                        *auth_clone.lock().unwrap() = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        *chat_body_clone.lock().unwrap() = Some(body);
+                        Json(serde_json::json!({
+                            "id": "chatcmpl-test",
+                            "model": "gpt-5-mini-2025-08-07",
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": "hello from openai"},
+                                "finish_reason": "stop"
+                            }],
+                            "usage": {
+                                "prompt_tokens": 100,
+                                "completion_tokens": 20,
+                                "total_tokens": 120,
+                                "prompt_tokens_details": {"cached_tokens": 40},
+                                "completion_tokens_details": {"reasoning_tokens": 5}
+                            }
+                        }))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v1/embeddings",
+            post(|| async {
+                Json(serde_json::json!({
+                    "object": "list",
+                    "model": "text-embedding-3-small",
+                    "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]}],
+                    "usage": {"prompt_tokens": 8, "total_tokens": 8}
+                }))
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock openai server");
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let base_url = format!("http://{addr}/v1");
+    let provider_cfg = tokenscavenger::config::schema::ProviderConfig {
+        id: "openai".into(),
+        enabled: true,
+        base_url: Some(base_url.clone()),
+        api_key: Some("sk-test-openai-key".into()),
+        free_only: false,
+        discover_models: true,
+        embedding_support: Default::default(),
+    };
+    let adapter = tokenscavenger::providers::OpenAiAdapter;
+    let ctx = ProviderContext {
+        base_url: adapter.base_url(&provider_cfg),
+        api_key: provider_cfg.api_key.clone(),
+        config: Arc::new(provider_cfg),
+        client: reqwest::Client::new(),
+        request_timeout: std::time::Duration::from_secs(5),
+    };
+
+    // 1. Discovery filters non-chat media models and marks all as paid.
+    let models = adapter
+        .discover_models(&ctx)
+        .await
+        .expect("discover models");
+    assert_eq!(models.len(), 2);
+    assert!(models.iter().all(|m| !m.free_tier));
+    let chat_model = models
+        .iter()
+        .find(|m| m.upstream_model_id == "gpt-5-mini")
+        .expect("gpt-5-mini");
+    assert_eq!(chat_model.endpoint_compatibility, vec!["chat"]);
+    let embed_model = models
+        .iter()
+        .find(|m| m.upstream_model_id == "text-embedding-3-small")
+        .expect("text-embedding-3-small");
+    assert_eq!(embed_model.endpoint_compatibility, vec!["embeddings"]);
+
+    // 2. Chat completion sends max_completion_tokens and parses cached/reasoning tokens.
+    let chat_resp = adapter
+        .chat_completions(
+            &ctx,
+            tokenscavenger::api::openai::chat::NormalizedChatRequest {
+                model: "gpt-5-mini".into(),
+                messages: vec![tokenscavenger::api::openai::chat::ChatMessage {
+                    role: "user".into(),
+                    content: Some(serde_json::json!("hi")),
+                    name: None,
+                    tool_calls: None,
+                    tool_call_id: None,
+                }],
+                temperature: None,
+                top_p: None,
+                max_tokens: Some(128),
+                stream: false,
+                stop: None,
+                presence_penalty: None,
+                frequency_penalty: None,
+                user: None,
+                response_format: None,
+                tools: None,
+                tool_choice: None,
+            },
+        )
+        .await
+        .expect("openai chat completion");
+    assert_eq!(chat_resp.content.as_deref(), Some("hello from openai"));
+    assert_eq!(
+        captured_auth.lock().unwrap().as_deref(),
+        Some("Bearer sk-test-openai-key")
+    );
+    let sent_body = captured_chat_body
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("captured chat body");
+    assert!(sent_body.get("max_tokens").is_none());
+    assert_eq!(sent_body["max_completion_tokens"], 128);
+    let usage = chat_resp.usage.expect("usage");
+    assert_eq!(usage.prompt_cache_hit_tokens, Some(40));
+    assert_eq!(usage.prompt_cache_miss_tokens, Some(60));
+    assert_eq!(usage.reasoning_tokens, Some(5));
+
+    // 3. Embeddings work natively.
+    let embed_resp = adapter
+        .embeddings(
+            &ctx,
+            tokenscavenger::api::openai::embeddings::NormalizedEmbeddingsRequest {
+                model: "text-embedding-3-small".into(),
+                input: vec!["hello".into()],
+                encoding_format: None,
+                user: None,
+            },
+        )
+        .await
+        .expect("openai embeddings");
+    assert_eq!(embed_resp.provider_id, "openai");
+    assert_eq!(embed_resp.data.len(), 1);
+    assert_eq!(embed_resp.data[0].embedding, vec![0.1, 0.2, 0.3]);
+
+    server_handle.abort();
 }
 
 #[test]
@@ -3459,8 +3705,8 @@ async fn test_smart_model_groups_are_seeded_without_overwriting_operator_groups(
         serde_json::json!([{"provider": "openrouter", "model": "openrouter/free"}])
     );
     assert!(chat_default.contains("gemini-2.5-flash"));
-    assert!(longctx.contains("glm-4.5-flash"));
-    assert!(agent_standard.contains("llama-3.3-70b"));
+    assert!(longctx.contains("glm-4.7-flash"));
+    assert!(agent_standard.contains("gpt-oss-120b"));
 
     // Retired stealth preview groups are no longer seeded.
     for retired in ["preview:ox-alpha", "preview:union-alpha"] {
@@ -3531,6 +3777,90 @@ async fn test_curated_catalog_has_no_retired_ids_and_groups_resolve_to_catalog()
             );
         }
     }
+}
+
+#[tokio::test]
+async fn test_refresh_deprecated_model_groups_migration_preserves_operator_edits() {
+    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    sqlx::migrate!("src/db/migrations")
+        .run(&pool)
+        .await
+        .unwrap();
+
+    // Seed old pre-refresh rows (unmodified seeded groups, one operator-edited group,
+    // one custom operator group, plus one retired curated model and one live discovered model).
+    sqlx::query(
+        "INSERT INTO providers (provider_id, display_name) VALUES ('cerebras', 'Cerebras'), ('openrouter', 'OpenRouter')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO model_groups (name, target_json) VALUES
+            ('chat:default', '[{\"model\":\"gemini-2.5-flash\",\"provider\":\"google\"},{\"model\":\"llama-3.3-70b\",\"provider\":\"cerebras\"},{\"model\":\"openai/gpt-oss-120b\",\"provider\":\"groq\"}]'),
+            ('fast:chat', '[{\"model\":\"custom-operator-fast\",\"provider\":\"groq\"}]'),
+            ('agentic', '[{\"model\":\"gpt-5.4\",\"provider\":\"openai\"}]')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO models (provider_id, upstream_model_id, public_model_id, enabled, free_tier, supports_chat, metadata_json, discovered_at, updated_at) VALUES
+            ('cerebras', 'llama-3.3-70b', 'llama-3.3-70b', 1, 1, 1, '{\"source\":\"curated\"}', datetime('now'), datetime('now')),
+            ('cerebras', 'llama3.1-8b', 'llama3.1-8b', 1, 1, 1, '{\"source\":\"live\"}', datetime('now'), datetime('now'))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let migration_sql =
+        include_str!("../src/db/migrations/20261231_000001_refresh_deprecated_model_groups.sql");
+    sqlx::raw_sql(migration_sql).execute(&pool).await.unwrap();
+
+    let (chat_default,): (String,) =
+        sqlx::query_as("SELECT target_json FROM model_groups WHERE name = 'chat:default'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (fast_chat,): (String,) =
+        sqlx::query_as("SELECT target_json FROM model_groups WHERE name = 'fast:chat'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (agentic,): (String,) =
+        sqlx::query_as("SELECT target_json FROM model_groups WHERE name = 'agentic'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    assert!(!chat_default.contains("llama-3.3-70b"));
+    assert!(chat_default.contains("z-ai/glm-5.3:free"));
+    assert_eq!(
+        fast_chat, "[{\"model\":\"custom-operator-fast\",\"provider\":\"groq\"}]",
+        "operator-edited group must not be overwritten"
+    );
+    assert_eq!(
+        agentic, "[{\"model\":\"gpt-5.4\",\"provider\":\"openai\"}]",
+        "custom operator group must be preserved"
+    );
+
+    let (curated_retired_count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM models WHERE provider_id = 'cerebras' AND upstream_model_id = 'llama-3.3-70b'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (live_row_count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM models WHERE provider_id = 'cerebras' AND upstream_model_id = 'llama3.1-8b'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        curated_retired_count, 0,
+        "retired curated row should be deleted"
+    );
+    assert_eq!(live_row_count, 1, "live discovered row must be preserved");
 }
 
 #[tokio::test]
@@ -4189,4 +4519,163 @@ async fn test_paid_providers_require_paid_fallback_policy() {
     assert_eq!(filtered.len(), 3);
     assert_eq!(filtered[1].provider_id, "deepseek");
     assert_eq!(filtered[2].provider_id, "xai");
+}
+
+#[tokio::test]
+async fn test_seed_builtin_pricing_is_idempotent_with_unique_index() {
+    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    sqlx::migrate!("src/db/migrations")
+        .run(&pool)
+        .await
+        .unwrap();
+
+    tokenscavenger::usage::pricing_catalog::seed_builtin_pricing(&pool)
+        .await
+        .unwrap();
+    let (first_count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM model_pricing WHERE source_kind = 'builtin' AND effective_until IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(first_count > 0);
+
+    // Calling seed_builtin_pricing repeatedly must never append duplicate active rows.
+    tokenscavenger::usage::pricing_catalog::seed_builtin_pricing(&pool)
+        .await
+        .unwrap();
+    tokenscavenger::usage::pricing_catalog::seed_builtin_pricing(&pool)
+        .await
+        .unwrap();
+    let (second_count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM model_pricing WHERE source_kind = 'builtin' AND effective_until IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(first_count, second_count);
+}
+
+#[tokio::test]
+async fn test_cached_ui_css_logo_and_consolidated_dashboard_analytics() {
+    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    sqlx::migrate!("src/db/migrations")
+        .run(&pool)
+        .await
+        .unwrap();
+    let state = AppState::new(
+        Config::default(),
+        pool,
+        Default::default(),
+        tokio::sync::broadcast::channel(8).0,
+    );
+    let app = tokenscavenger::app::startup::build_router(state);
+
+    // /ui/app.css serves combined CSS with immutable cache headers
+    let css_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/ui/app.css")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(css_resp.status(), StatusCode::OK);
+    assert!(
+        css_resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("text/css"))
+    );
+    assert!(
+        css_resp
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("immutable"))
+    );
+
+    // /ui/logo.png sets Cache-Control
+    let logo_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/ui/logo.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logo_resp.status(), StatusCode::OK);
+    assert!(
+        logo_resp
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .is_some()
+    );
+
+    // /admin/analytics/dashboard returns consolidated traffic, distribution, summary, and metrics
+    let dash_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/admin/analytics/dashboard?period=24h")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dash_resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(dash_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["period"], "24h");
+    assert!(json.get("traffic").is_some());
+    assert!(json.get("distribution").is_some());
+    assert!(json.get("summary").is_some());
+    assert!(json.get("metrics").is_some());
+}
+
+#[tokio::test]
+async fn test_expired_ui_session_cookie_is_rejected() {
+    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    sqlx::migrate!("src/db/migrations")
+        .run(&pool)
+        .await
+        .unwrap();
+    let mut config = Config::default();
+    config.server.master_api_key = "secret-key".into();
+    config.server.ui_session_auth = true;
+    let state = AppState::new(
+        config,
+        pool,
+        Default::default(),
+        tokio::sync::broadcast::channel(8).0,
+    );
+    // Insert a session created past UI_SESSION_TTL_SECS
+    let expired_ts =
+        chrono::Utc::now().timestamp() - tokenscavenger::app::state::UI_SESSION_TTL_SECS - 60;
+    state
+        .ui_sessions
+        .insert("expired-session-token".into(), expired_ts);
+
+    let app = tokenscavenger::app::startup::build_router(state.clone());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/admin/providers")
+                .header("Cookie", "tokenscavenger_session=expired-session-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        !state.ui_sessions.contains_key("expired-session-token"),
+        "expired UI session should be evicted on read"
+    );
 }

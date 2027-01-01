@@ -1,31 +1,33 @@
 use std::env;
+use std::sync::LazyLock;
+
+static BRACED_VAR_RE: LazyLock<regex_lite::Regex> =
+    LazyLock::new(|| regex_lite::Regex::new(r"\$\{([^}]+)\}").expect("valid regex"));
+static BARE_VAR_RE: LazyLock<regex_lite::Regex> =
+    LazyLock::new(|| regex_lite::Regex::new(r"\$([A-Za-z_][A-Za-z0-9_]*)").expect("valid regex"));
 
 /// Expand `${VAR_NAME}` and `$VAR_NAME` environment variable references in a string.
 /// Leaves unknown variables as-is (no error).
 pub fn expand_env_vars(s: &str) -> String {
-    let mut result = s.to_string();
+    if !s.contains('$') {
+        return s.to_string();
+    }
 
     // Match ${VAR_NAME} patterns
-    let re = regex_lite::Regex::new(r"\$\{([^}]+)\}").ok();
-    if let Some(re) = &re {
-        result = re
-            .replace_all(&result, |caps: &regex_lite::Captures| {
-                env::var(&caps[1]).unwrap_or_else(|_| caps[0].to_string())
-            })
-            .to_string();
-    }
+    let result = BRACED_VAR_RE.replace_all(s, |caps: &regex_lite::Captures| {
+        env::var(&caps[1]).unwrap_or_else(|_| caps[0].to_string())
+    });
 
-    // Match $VAR_NAME but NOT ${...} (already handled above)
-    let re2 = regex_lite::Regex::new(r"(?<!\$)\$([A-Za-z_][A-Za-z0-9_]*)").ok();
-    if let Some(re) = &re2 {
-        result = re
-            .replace_all(&result, |caps: &regex_lite::Captures| {
-                env::var(&caps[1]).unwrap_or_else(|_| caps[0].to_string())
-            })
-            .to_string();
-    }
-
-    result
+    // Match $VAR_NAME (skipping $$ escape sequences)
+    BARE_VAR_RE
+        .replace_all(&result, |caps: &regex_lite::Captures| {
+            let start = caps.get(0).map(|m| m.start()).unwrap_or(0);
+            if start > 0 && result.as_bytes()[start - 1] == b'$' {
+                return caps[0].to_string();
+            }
+            env::var(&caps[1]).unwrap_or_else(|_| caps[0].to_string())
+        })
+        .into_owned()
 }
 
 /// Expand env vars in all string fields of a `ProviderConfig`.

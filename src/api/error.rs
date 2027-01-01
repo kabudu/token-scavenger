@@ -154,10 +154,10 @@ impl IntoResponse for ApiError {
             } => Some(*seconds),
             _ => None,
         };
-        if let Some(seconds) = retry_after {
-            if let Ok(value) = seconds.to_string().parse() {
-                response.headers_mut().insert(header::RETRY_AFTER, value);
-            }
+        if let Some(seconds) = retry_after
+            && let Ok(value) = seconds.to_string().parse()
+        {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
         }
         response
     }

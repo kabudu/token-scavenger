@@ -68,7 +68,8 @@ struct StreamUsageContext {
     started_at: Instant,
 }
 
-/// Format a stream event as an OpenAI-compatible SSE data payload.
+/// Format a stream event as an OpenAI-compatible SSE data payload using typed
+/// zero-intermediate-Value serialization.
 pub fn format_sse_payload(event: &StreamEvent) -> String {
     match event {
         StreamEvent::Chunk {
@@ -81,10 +82,10 @@ pub fn format_sse_payload(event: &StreamEvent) -> String {
             #[derive(Serialize)]
             struct ChunkData<'a> {
                 id: &'a str,
-                object: &'a str,
+                object: &'static str,
                 created: i64,
                 model: &'a str,
-                choices: Vec<ChunkChoice<'a>>,
+                choices: [ChunkChoice<'a>; 1],
             }
             #[derive(Serialize)]
             struct ChunkChoice<'a> {
@@ -97,7 +98,7 @@ pub fn format_sse_payload(event: &StreamEvent) -> String {
                 object: "chat.completion.chunk",
                 created: *created,
                 model,
-                choices: vec![ChunkChoice {
+                choices: [ChunkChoice {
                     index: 0,
                     delta,
                     finish_reason: finish_reason.as_deref(),
@@ -113,27 +114,58 @@ pub fn format_sse_payload(event: &StreamEvent) -> String {
             tool_call_id,
             function_name,
             function_arguments,
-        } => serde_json::json!({
-            "id": id,
-            "object": "chat.completion.chunk",
-            "created": created,
-            "model": model,
-            "choices": [{
-                "index": 0,
-                "delta": {
-                    "tool_calls": [{
-                        "index": index,
-                        "id": tool_call_id.as_deref().unwrap_or(""),
-                        "function": {
-                            "name": function_name.as_deref().unwrap_or(""),
-                            "arguments": function_arguments,
-                        }
-                    }]
-                },
-                "finish_reason": null
-            }]
-        })
-        .to_string(),
+        } => {
+            #[derive(Serialize)]
+            struct ToolChunkData<'a> {
+                id: &'a str,
+                object: &'static str,
+                created: i64,
+                model: &'a str,
+                choices: [ToolChunkChoice<'a>; 1],
+            }
+            #[derive(Serialize)]
+            struct ToolChunkChoice<'a> {
+                index: u32,
+                delta: ToolChunkDelta<'a>,
+                finish_reason: Option<&'static str>,
+            }
+            #[derive(Serialize)]
+            struct ToolChunkDelta<'a> {
+                tool_calls: [ToolCallDeltaItem<'a>; 1],
+            }
+            #[derive(Serialize)]
+            struct ToolCallDeltaItem<'a> {
+                index: u32,
+                id: &'a str,
+                function: ToolCallDeltaFn<'a>,
+            }
+            #[derive(Serialize)]
+            struct ToolCallDeltaFn<'a> {
+                name: &'a str,
+                arguments: &'a str,
+            }
+            let data = ToolChunkData {
+                id,
+                object: "chat.completion.chunk",
+                created: *created,
+                model,
+                choices: [ToolChunkChoice {
+                    index: 0,
+                    delta: ToolChunkDelta {
+                        tool_calls: [ToolCallDeltaItem {
+                            index: *index,
+                            id: tool_call_id.as_deref().unwrap_or(""),
+                            function: ToolCallDeltaFn {
+                                name: function_name.as_deref().unwrap_or(""),
+                                arguments: function_arguments,
+                            },
+                        }],
+                    },
+                    finish_reason: None,
+                }],
+            };
+            serde_json::to_string(&data).unwrap_or_default()
+        }
         StreamEvent::Usage {
             id,
             created,
@@ -141,32 +173,63 @@ pub fn format_sse_payload(event: &StreamEvent) -> String {
             prompt_tokens,
             completion_tokens,
             total_tokens,
-        } => serde_json::json!({
-            "id": id,
-            "object": "chat.completion.chunk",
-            "created": created,
-            "model": model,
-            "choices": [],
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": total_tokens,
+        } => {
+            #[derive(Serialize)]
+            struct UsageChunkData<'a> {
+                id: &'a str,
+                object: &'static str,
+                created: i64,
+                model: &'a str,
+                choices: [u8; 0],
+                usage: UsagePayload,
             }
-        })
-        .to_string(),
+            #[derive(Serialize)]
+            struct UsagePayload {
+                prompt_tokens: u32,
+                completion_tokens: u32,
+                total_tokens: u32,
+            }
+            let data = UsageChunkData {
+                id,
+                object: "chat.completion.chunk",
+                created: *created,
+                model,
+                choices: [],
+                usage: UsagePayload {
+                    prompt_tokens: *prompt_tokens,
+                    completion_tokens: *completion_tokens,
+                    total_tokens: *total_tokens,
+                },
+            };
+            serde_json::to_string(&data).unwrap_or_default()
+        }
         StreamEvent::Error {
             message,
             error_type,
             code,
-        } => serde_json::json!({
-            "error": {
-                "message": message,
-                "type": error_type,
-                "param": null,
-                "code": code,
+        } => {
+            #[derive(Serialize)]
+            struct ErrorWrapper<'a> {
+                error: ErrorBody<'a>,
             }
-        })
-        .to_string(),
+            #[derive(Serialize)]
+            struct ErrorBody<'a> {
+                message: &'a str,
+                #[serde(rename = "type")]
+                error_type: &'a str,
+                param: Option<&'static str>,
+                code: &'a str,
+            }
+            let data = ErrorWrapper {
+                error: ErrorBody {
+                    message,
+                    error_type,
+                    param: None,
+                    code,
+                },
+            };
+            serde_json::to_string(&data).unwrap_or_default()
+        }
         StreamEvent::Done => "[DONE]".to_string(),
     }
 }
@@ -440,7 +503,6 @@ pub async fn create_chat_stream(
         .is_some_and(|decision| decision.lock_candidate);
     let plan = prepared.attempts;
     let resolved_models = prepared.resolved_models;
-    let resolved_model_label = resolved_models.join(", ");
     if plan.is_empty() {
         crate::observability::record_route_plan(
             &state,
@@ -470,39 +532,6 @@ pub async fn create_chat_stream(
         .await;
         return Err(ApiError::RouteExhausted(format!(
             "No available providers for streaming model(s): {:?}",
-            resolved_models
-        )));
-    }
-
-    if plan.is_empty() {
-        crate::observability::record_route_plan(
-            &state,
-            &request_id,
-            "chat",
-            &request.model,
-            &resolved_models,
-            &plan,
-        )
-        .await;
-        let _ = crate::usage::accounting::record_failure(
-            &state,
-            crate::usage::accounting::FailureRecord {
-                request_id: &request_id,
-                endpoint_kind: "chat",
-                requested_model: &request.model,
-                selected_provider_id: None,
-                selected_model_id: Some(&resolved_model_label),
-                status: "route_exhausted",
-                http_status: 503,
-                latency_ms: started_at.elapsed().as_millis() as i64,
-                streaming: true,
-                error_code: Some("route_exhausted"),
-                error_summary: Some("all streaming providers were filtered by routing policy"),
-            },
-        )
-        .await;
-        return Err(ApiError::RouteExhausted(format!(
-            "All providers for streaming model(s) '{:?}' are unavailable, disabled, or paid fallback is disabled",
             resolved_models
         )));
     }
@@ -546,9 +575,9 @@ pub async fn create_chat_stream(
     ));
     let task_budget_hold = budget_hold.clone();
     let task_stream_pin = stream_pin.clone();
+    let prompt_size_hint = prepared.prompt_size_hint;
     tokio::spawn(async move {
         let affinity_pin = task_stream_pin;
-        let prompt_size_hint = request_clone.prompt_size_hint();
         let mut terminal_error = None;
         let mut terminal_failure_code = if lock_candidate {
             "affinity_target_unavailable"
@@ -605,23 +634,23 @@ pub async fn create_chat_stream(
                 continue;
             }
 
-            if let Some(breaker) = state.breaker_states.get(provider_id) {
-                if breaker.is_open() {
-                    warn!(
-                        provider = %provider_id,
-                        model = %model_id,
-                        "Skipping streaming: circuit breaker open"
-                    );
-                    crate::observability::record_skip(
-                        &state,
-                        &task_request_id,
-                        "chat",
-                        attempt,
-                        "circuit breaker open",
-                    )
-                    .await;
-                    continue;
-                }
+            if let Some(breaker) = state.breaker_states.get(provider_id)
+                && breaker.is_open()
+            {
+                warn!(
+                    provider = %provider_id,
+                    model = %model_id,
+                    "Skipping streaming: circuit breaker open"
+                );
+                crate::observability::record_skip(
+                    &state,
+                    &task_request_id,
+                    "chat",
+                    attempt,
+                    "circuit breaker open",
+                )
+                .await;
+                continue;
             }
 
             let adapter = match registry_clone.get(provider_id).await {
@@ -717,7 +746,6 @@ pub async fn create_chat_stream(
                 model: attempt.model_id.clone(),
                 ..request_clone.clone()
             };
-            let recovery_request = attempt_request.clone();
             info!(
                 provider = %provider_id,
                 model = %model_id,
@@ -1140,6 +1168,10 @@ pub async fn create_chat_stream(
                         break 'attempts;
                     }
                 }
+                let recovery_request = NormalizedChatRequest {
+                    model: attempt.model_id.clone(),
+                    ..request_clone.clone()
+                };
                 match adapter.chat_completions(&ctx, recovery_request).await {
                     Ok(response) => {
                         if let Some(events) = recovered_non_stream_events(response) {

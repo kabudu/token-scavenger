@@ -15,10 +15,10 @@ pub async fn init_db_with_pool_size(
     db_path: &str,
     max_connections: u32,
 ) -> Result<SqlitePool, Box<dyn std::error::Error>> {
-    if let Some(parent) = Path::new(db_path).parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = Path::new(db_path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
 
     let db_url = format!("sqlite://{}", db_path);
@@ -32,7 +32,11 @@ pub async fn init_db_with_pool_size(
         .connect_with(
             SqliteConnectOptions::from_str(&db_url)?
                 .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+                .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
                 .busy_timeout(std::time::Duration::from_secs(5))
+                .pragma("cache_size", "-32000")
+                .pragma("temp_store", "MEMORY")
+                .pragma("mmap_size", "268435456")
                 .create_if_missing(true),
         )
         .await?;

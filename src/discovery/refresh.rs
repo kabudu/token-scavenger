@@ -21,6 +21,7 @@ pub async fn refresh_all(state: &AppState) {
                     tokio::time::timeout(timeout, refresh_one(&state, provider_cfg)).await;
                 if result.is_err() {
                     warn!(provider = %provider_id, "Discovery timed out");
+                    let _write_guard = state.discovery_write_lock.lock().await;
                     let _ = sqlx::query(
                         "UPDATE providers SET discovery_state = 'timeout', last_error_at = datetime('now'), last_error_summary = ? WHERE provider_id = ?"
                     )
@@ -33,6 +34,7 @@ pub async fn refresh_all(state: &AppState) {
         });
 
     join_all(tasks).await;
+    state.all_models_cache.invalidate_all();
 }
 
 async fn refresh_one(state: &AppState, provider_cfg: crate::config::schema::ProviderConfig) {
@@ -41,7 +43,43 @@ async fn refresh_one(state: &AppState, provider_cfg: crate::config::schema::Prov
         None => return,
     };
 
-    upsert_provider_row(state, &provider_cfg).await;
+    info!(provider = %provider_cfg.id, "Starting model discovery");
+
+    {
+        let _write_guard = state.discovery_write_lock.lock().await;
+        if let Ok(mut tx) = state.db.begin().await {
+            if let Err(error) = sqlx::query(
+                "INSERT INTO providers (provider_id, display_name, enabled, base_url, free_only)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(provider_id) DO UPDATE SET
+                     display_name = excluded.display_name,
+                     enabled = excluded.enabled,
+                     base_url = excluded.base_url,
+                     free_only = excluded.free_only",
+            )
+            .bind(&provider_cfg.id)
+            .bind(&provider_cfg.id)
+            .bind(provider_cfg.enabled)
+            .bind(provider_cfg.base_url.as_deref())
+            .bind(provider_cfg.free_only)
+            .execute(&mut *tx)
+            .await
+            {
+                warn!(
+                    provider = %provider_cfg.id,
+                    %error,
+                    "Failed to persist provider row before discovery"
+                );
+            }
+            let _ = sqlx::query(
+                "INSERT INTO discovery_runs (provider_id, status) VALUES (?, 'in_progress')",
+            )
+            .bind(&provider_cfg.id)
+            .execute(&mut *tx)
+            .await;
+            let _ = tx.commit().await;
+        }
+    }
 
     let ctx = crate::providers::traits::ProviderContext {
         base_url: adapter.base_url(&provider_cfg),
@@ -50,14 +88,6 @@ async fn refresh_one(state: &AppState, provider_cfg: crate::config::schema::Prov
         client: state.http_client.clone(),
         request_timeout: std::time::Duration::from_millis(state.config().server.request_timeout_ms),
     };
-
-    info!(provider = %provider_cfg.id, "Starting model discovery");
-
-    let _ =
-        sqlx::query("INSERT INTO discovery_runs (provider_id, status) VALUES (?, 'in_progress')")
-            .bind(&provider_cfg.id)
-            .execute(&state.db)
-            .await;
 
     match adapter.discover_models(&ctx).await {
         Ok(models) => {
@@ -160,49 +190,25 @@ async fn refresh_one(state: &AppState, provider_cfg: crate::config::schema::Prov
         }
         Err(e) => {
             warn!(provider = %provider_cfg.id, error = %e, "Discovery failed");
-            let _ = sqlx::query(
-                "UPDATE providers SET discovery_state = 'error_last_attempt', last_error_at = datetime('now'), last_error_summary = ? WHERE provider_id = ?"
-            )
-            .bind(e.to_string())
-            .bind(&provider_cfg.id)
-            .execute(&state.db)
-            .await;
-            let _ = sqlx::query(
-                "UPDATE discovery_runs SET finished_at = datetime('now'), status = 'error', error_summary = ? WHERE provider_id = ? AND status = 'in_progress'"
-            )
-            .bind(e.to_string())
-            .bind(&provider_cfg.id)
-            .execute(&state.db)
-            .await;
+            let _write_guard = state.discovery_write_lock.lock().await;
+            if let Ok(mut tx) = state.db.begin().await {
+                let err_str = e.to_string();
+                let _ = sqlx::query(
+                    "UPDATE providers SET discovery_state = 'error_last_attempt', last_error_at = datetime('now'), last_error_summary = ? WHERE provider_id = ?"
+                )
+                .bind(&err_str)
+                .bind(&provider_cfg.id)
+                .execute(&mut *tx)
+                .await;
+                let _ = sqlx::query(
+                    "UPDATE discovery_runs SET finished_at = datetime('now'), status = 'error', error_summary = ? WHERE provider_id = ? AND status = 'in_progress'"
+                )
+                .bind(&err_str)
+                .bind(&provider_cfg.id)
+                .execute(&mut *tx)
+                .await;
+                let _ = tx.commit().await;
+            }
         }
-    }
-}
-
-async fn upsert_provider_row(
-    state: &AppState,
-    provider_cfg: &crate::config::schema::ProviderConfig,
-) {
-    if let Err(error) = sqlx::query(
-        "INSERT INTO providers (provider_id, display_name, enabled, base_url, free_only)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(provider_id) DO UPDATE SET
-             display_name = excluded.display_name,
-             enabled = excluded.enabled,
-             base_url = excluded.base_url,
-             free_only = excluded.free_only",
-    )
-    .bind(&provider_cfg.id)
-    .bind(&provider_cfg.id)
-    .bind(provider_cfg.enabled)
-    .bind(provider_cfg.base_url.as_deref())
-    .bind(provider_cfg.free_only)
-    .execute(&state.db)
-    .await
-    {
-        warn!(
-            provider = %provider_cfg.id,
-            %error,
-            "Failed to persist provider row before discovery"
-        );
     }
 }

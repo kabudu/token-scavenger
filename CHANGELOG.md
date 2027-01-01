@@ -13,6 +13,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+## [0.9.1] - 2026-12-31
+
+### Added
+
+- Built-in `openai` paid fallback provider supporting chat completions (including GPT-5+/o-series `max_completion_tokens` and sampling-parameter handling), native embeddings, pricing catalog normalization, and `/v1/models` discovery.
+- Consolidated `GET /admin/analytics/dashboard` endpoint and immutable cached `/ui/app.css` asset with gzip response compression.
+
+### Changed
+
+- Redesigned the operator dashboard with light and dark themes, smooth area traffic chart, KPI sparklines, scavenging ratio ring, provider share donut, priority routing latency bars, and structured filterable live routing stream cards.
+- Upgraded the Chat Tester model selector to a searchable Select2-style combobox.
+- Refreshed curated models and shipped smart model groups to replace retired OpenRouter, Cerebras, Mistral, and Z AI model IDs via a migration that preserves operator edits.
+- Optimized SQLite and hot-path routing performance: WAL tuning and missing composite indexes, transactional startup seeding, consolidated single-query candidate loading and request-stat queries, hoisted project budget snapshots, batched request trace writes, debounced API key `last_used_at` updates, lock-free `ProviderRegistry` reads, zero-allocation prompt sizing, and `BytesMut` typed SSE parsing.
+- Upgraded Rust (`sqlx 0.9`, `tower-http 0.7`, `aes-gcm 0.11`, `sha2 0.11`, `zip 9.10`, `tokio 1.55`) and docs (`tailwindcss 4.3`, `typescript 7.1`, `sirv-cli`) dependencies to latest stable versions with zero `cargo audit` / `pnpm audit` vulnerabilities.
+
+### Fixed
+
+- Deduplicated active `model_pricing` rows and added a partial unique index to prevent duplicate pricing row accumulation on startup and refresh.
+- Dropped `DashMap` mutable shard locks before `.await` in provider health updates, bounded Prometheus latency storage and UI session TTLs, and handled OpenAI `"usage": null` SSE chunks cleanly.
+
 ## [0.9.0] - 2026-12-12
 
 TokenScavenger can now handle repeated, fixed-layout extraction requests locally, saving model calls while keeping the usual provider route for unfamiliar inputs.

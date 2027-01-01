@@ -12,6 +12,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use tokio::sync::{Mutex, broadcast, watch};
 
+/// UI session cookie lifetime (24 hours).
+pub const UI_SESSION_TTL_SECS: i64 = 86_400;
+
+#[derive(Debug, Clone)]
+pub struct PendingTraceEvent {
+    pub request_id: String,
+    pub event_type: String,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    pub outcome: Option<String>,
+    pub latency_ms: Option<i64>,
+    pub details_json: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ContextFailureHint {
     pub prompt_size_hint: usize,
@@ -44,8 +58,8 @@ pub struct AppState {
     /// Route planning engine (wrapped in RwLock for hot-reload).
     pub route_engine: Arc<RwLock<RouteEngine>>,
 
-    /// Per-provider model catalog cache (provider_id -> cached models JSON).
-    pub model_cache: Arc<Cache<String, String>>,
+    /// Buffered per-request trace events flushed in one transaction on request completion.
+    pub pending_trace_events: Arc<DashMap<String, Vec<PendingTraceEvent>>>,
 
     /// Serializes model discovery persistence so SQLite's single-writer queue
     /// stays outside individual SQL statements.
@@ -73,6 +87,15 @@ pub struct AppState {
 
     /// In-memory UI browser sessions for optional cookie auth.
     pub ui_sessions: Arc<DashMap<String, i64>>,
+
+    /// Debounced `project_api_keys.last_used_at` updates (key_prefix -> RFC3339/SQLite timestamp).
+    pub pending_key_last_used: Arc<DashMap<String, String>>,
+
+    /// Precomputed policy revision hash for `config.routing.agent`, refreshed on config reload.
+    pub agent_policy_revision: Arc<ArcSwap<String>>,
+
+    /// Cached UI/admin `get_all_models` catalog projection (invalidated on discovery/model/config changes).
+    pub all_models_cache: Arc<Cache<(), Arc<Vec<serde_json::Value>>>>,
 
     /// Per-request project context captured after client key authentication.
     /// Accounting removes entries when the request reaches a terminal state.
@@ -135,8 +158,18 @@ impl AppState {
             .timeout(std::time::Duration::from_millis(
                 config.server.request_timeout_ms,
             ))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(32)
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
             .build()
             .expect("Failed to build HTTP client");
+
+        let agent_policy_revision = Arc::new(ArcSwap::from_pointee(
+            crate::router::task_policy::policy_revision(
+                &serde_json::to_string(&config.routing.agent).unwrap_or_default(),
+            ),
+        ));
 
         let provider_registry = Arc::new(ProviderRegistry::new());
         let route_engine = Arc::new(RwLock::new(RouteEngine::new(
@@ -154,7 +187,7 @@ impl AppState {
             http_client,
             provider_registry,
             route_engine,
-            model_cache: Arc::new(Cache::new(10_000)),
+            pending_trace_events: Arc::new(DashMap::new()),
             discovery_write_lock: Arc::new(Mutex::new(())),
             health_states: Arc::new(DashMap::new()),
             breaker_states: Arc::new(DashMap::new()),
@@ -163,6 +196,14 @@ impl AppState {
             route_rate_limit_hints: Arc::new(DashMap::new()),
             auth_warning_hints: Arc::new(DashMap::new()),
             ui_sessions: Arc::new(DashMap::new()),
+            pending_key_last_used: Arc::new(DashMap::new()),
+            agent_policy_revision,
+            all_models_cache: Arc::new(
+                Cache::builder()
+                    .max_capacity(1)
+                    .time_to_live(std::time::Duration::from_secs(30))
+                    .build(),
+            ),
             request_projects: Arc::new(DashMap::new()),
             log_tx: Arc::new(std::sync::Mutex::new(Some(log_tx))),
             log_file_guard: Arc::new(std::sync::Mutex::new(None)),
@@ -188,6 +229,132 @@ impl AppState {
     /// Return the current effective config.
     pub fn config(&self) -> Arc<Config> {
         self.runtime_config.load_full()
+    }
+
+    /// Recompute cached config-derived metadata (called after updating `runtime_config`).
+    pub fn refresh_config_derived_caches(&self, config: &Config) {
+        let rev = crate::router::task_policy::policy_revision(
+            &serde_json::to_string(&config.routing.agent).unwrap_or_default(),
+        );
+        self.agent_policy_revision.store(Arc::new(rev));
+        self.all_models_cache.invalidate_all();
+    }
+
+    /// Evict expired entries from bounded in-memory hint and session maps.
+    pub fn sweep_expired_caches(&self) {
+        let now = chrono::Utc::now().timestamp();
+        self.ui_sessions
+            .retain(|_, created_at| now.saturating_sub(*created_at) < UI_SESSION_TTL_SECS);
+        self.context_failure_hints
+            .retain(|_, hint| hint.expires_at > now);
+        self.stream_silence_hints
+            .retain(|_, hint| hint.expires_at > now);
+        self.route_rate_limit_hints
+            .retain(|_, hint| hint.expires_at > now);
+        self.auth_warning_hints
+            .retain(|_, last_seen| now.saturating_sub(*last_seen) < 300);
+    }
+
+    /// Flush buffered trace events for a single request in one SQLite transaction.
+    pub async fn flush_request_traces(&self, request_id: &str) {
+        let Some((_, events)) = self.pending_trace_events.remove(request_id) else {
+            return;
+        };
+        if events.is_empty() {
+            return;
+        }
+        if let Ok(mut tx) = self.db.begin().await {
+            for ev in events {
+                let _ = sqlx::query(
+                    "INSERT INTO request_trace_events
+                     (request_id, event_type, provider_id, model_id, outcome, latency_ms, details_json)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(&ev.request_id)
+                .bind(&ev.event_type)
+                .bind(ev.provider_id.as_deref())
+                .bind(ev.model_id.as_deref())
+                .bind(ev.outcome.as_deref())
+                .bind(ev.latency_ms)
+                .bind(&ev.details_json)
+                .execute(&mut *tx)
+                .await;
+            }
+            let _ = tx.commit().await;
+        }
+    }
+
+    /// Flush all buffered trace events across all requests in a single transaction.
+    pub async fn flush_all_traces(&self) {
+        let keys: Vec<String> = self
+            .pending_trace_events
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let mut all_events = Vec::new();
+        for key in keys {
+            if let Some((_, mut events)) = self.pending_trace_events.remove(&key) {
+                all_events.append(&mut events);
+            }
+        }
+        if all_events.is_empty() {
+            return;
+        }
+        if let Ok(mut tx) = self.db.begin().await {
+            for ev in all_events {
+                let _ = sqlx::query(
+                    "INSERT INTO request_trace_events
+                     (request_id, event_type, provider_id, model_id, outcome, latency_ms, details_json)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(&ev.request_id)
+                .bind(&ev.event_type)
+                .bind(ev.provider_id.as_deref())
+                .bind(ev.model_id.as_deref())
+                .bind(ev.outcome.as_deref())
+                .bind(ev.latency_ms)
+                .bind(&ev.details_json)
+                .execute(&mut *tx)
+                .await;
+            }
+            let _ = tx.commit().await;
+        }
+    }
+
+    /// Flush any debounced `project_api_keys.last_used_at` timestamps to SQLite in one transaction.
+    pub async fn flush_pending_key_last_used(&self) {
+        let keys: Vec<String> = self
+            .pending_key_last_used
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let mut updates = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some((prefix, ts)) = self.pending_key_last_used.remove(&key) {
+                updates.push((prefix, ts));
+            }
+        }
+        if updates.is_empty() {
+            return;
+        }
+        if let Ok(mut tx) = self.db.begin().await {
+            for (prefix, ts) in updates {
+                let _ = sqlx::query(
+                    "UPDATE project_api_keys SET last_used_at = ? WHERE key_prefix = ?",
+                )
+                .bind(&ts)
+                .bind(&prefix)
+                .execute(&mut *tx)
+                .await;
+            }
+            let _ = tx.commit().await;
+        }
     }
 }
 
