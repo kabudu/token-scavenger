@@ -483,8 +483,8 @@ target = ["gemini-2.5-flash-lite", { provider = "groq", model = "openai/gpt-oss-
 name = "powerful"
 target = [
   { provider = "google", model = "gemini-2.5-flash" },
-  { provider = "cerebras", model = "llama-3.3-70b" },
-  { provider = "openrouter", model = "meta-llama/llama-3.3-70b-instruct:free" },
+  { provider = "cerebras", model = "gpt-oss-120b" },
+  { provider = "openrouter", model = "z-ai/glm-5.3:free" },
 ]
 
 # TokenScavenger also seeds operator-overridable task-category groups such as

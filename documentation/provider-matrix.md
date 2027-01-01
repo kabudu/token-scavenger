@@ -168,7 +168,7 @@ retired groups pruned automatically by migration.
 | **Auth** | `Authorization: Bearer <key>` |
 | **Chat endpoint** | `POST /chat/completions` |
 | **Format** | Fully OpenAI-compatible |
-| **Free models** | `llama3.1-8b`, `llama-3.3-70b`, `qwen-3-32b`, `gpt-oss-120b` |
+| **Free models** | `gpt-oss-120b`, `qwen-3.8-27b` |
 | **Quirks** | ⚠️ Extra `time_info` field in every response. Custom rate limit headers (`x-ratelimit-remaining-requests-day`, etc.). |
 | **Rate limits** | 30 RPM, 64K TPM per model (free tier) |
 | **Docs** | https://inference-docs.cerebras.ai |
@@ -182,7 +182,7 @@ retired groups pruned automatically by migration.
 | **Chat endpoint** | `POST /chat/completions` |
 | **Models endpoint** | `GET /models` |
 | **Format** | Fully OpenAI-compatible |
-| **Free models** | `open-mistral-nemo`, `mistral-small-latest`, `ministral-8b-latest` |
+| **Free models** | `ministral-8b-latest`, `mistral-small-latest` |
 | **Quirks** | None — clean OpenAI compatibility |
 | **Rate limits** | ~1-5 req/s on Experiment plan, varies by model |
 | **Docs** | https://docs.mistral.ai |

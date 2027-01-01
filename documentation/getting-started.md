@@ -4,7 +4,7 @@ This guide walks you through your first TokenScavenger deployment from scratch.
 
 ## Prerequisites
 
-- **Rust 1.85+** (edition 2024). Install via [rustup](https://rustup.rs/):
+- **Rust 1.94+** (edition 2024). Install via [rustup](https://rustup.rs/):
   ```bash
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
   rustup default stable
@@ -332,7 +332,7 @@ TokenScavenger supports configurable model groups for simplified routing:
 [[model_groups]]
 name = "free:frontier-70b"
 target = [
-  { provider = "cerebras", model = "llama-3.3-70b" },
+  { provider = "cerebras", model = "gpt-oss-120b" },
   "gemini-2.5-flash",
 ]
 
@@ -358,7 +358,7 @@ If you want to ensure your "smart chat" always works even if a specific provider
 1. Create a model group named `smart-chat`.
 2. Add multiple target models in order of preference:
    - `groq/openai/gpt-oss-120b` (Frontier open-weight)
-   - `cerebras/llama-3.3-70b` (Alternative)
+   - `cerebras/gpt-oss-120b` (Alternative)
    - `google/gemini-2.5-flash` (Fallback)
 3. Point your code to `model="smart-chat"`.
 4. TokenScavenger will try them in the exact order you defined. If Groq is unhealthy or rate-limited, it automatically fails over to Cerebras, then Gemini.

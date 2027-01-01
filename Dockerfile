@@ -1,7 +1,8 @@
-FROM rust:1.85-slim AS builder
+FROM rust:1.94-slim AS builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
+COPY resources/ resources/
 COPY benches/ benches/
 RUN cargo build --release
 
