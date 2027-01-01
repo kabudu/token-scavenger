@@ -59,6 +59,9 @@ pub async fn drain_after_server_stop(state: AppState) {
     // Give in-flight HTTP requests a brief window to complete.
     tokio::time::sleep(Duration::from_secs(2)).await;
 
+    state.flush_pending_key_last_used().await;
+    state.flush_all_traces().await;
+
     info!("Closing database pool...");
     state.db.close().await;
     info!("Shutdown complete");

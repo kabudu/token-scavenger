@@ -1,7 +1,6 @@
 use crate::router::extraction::{CompiledRecipe, MAX_INPUT_BYTES, MAX_RECIPE_BYTES};
 use clap::Subcommand;
 
-use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -144,7 +143,7 @@ fn parse_cases(bytes: &[u8]) -> Result<Vec<Case>, &'static str> {
 }
 
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::util::sha256_hex(bytes)
 }
 
 fn check(recipe: &[u8], bytes: &[u8]) -> Result<serde_json::Value, Box<dyn std::error::Error>> {

@@ -168,23 +168,24 @@ pub async fn reserve_adaptive_paid(
         }
     }
 
-    if !api_key_prefix.is_empty() && api_key_prefix != "master" {
-        if let Some(limit) = key_cost_limit(state, api_key_prefix).await? {
-            let committed = spend_micros_one(
-                state,
-                "SELECT COALESCE(SUM(estimated_cost_usd), 0.0)
+    if !api_key_prefix.is_empty()
+        && api_key_prefix != "master"
+        && let Some(limit) = key_cost_limit(state, api_key_prefix).await?
+    {
+        let committed = spend_micros_one(
+            state,
+            "SELECT COALESCE(SUM(estimated_cost_usd), 0.0)
                  FROM usage_events
                  WHERE api_key_prefix = ? AND timestamp >= date('now')",
-                api_key_prefix,
-            )
-            .await?;
-            push_ceiling(
-                &mut scopes,
-                scope_key_day(api_key_prefix, &day),
-                committed,
-                limit,
-            )?;
-        }
+            api_key_prefix,
+        )
+        .await?;
+        push_ceiling(
+            &mut scopes,
+            scope_key_day(api_key_prefix, &day),
+            committed,
+            limit,
+        )?;
     }
 
     if scopes.is_empty() {
@@ -285,23 +286,28 @@ async fn scoped_project_spend_micros(
     column: &str,
     scope_id: &str,
 ) -> Result<i64, ApiError> {
-    let column = match column {
-        "organization_id" => "organization_id",
-        "environment" => "environment",
+    let sql = match column {
+        "organization_id" => {
+            "SELECT COALESCE(SUM(u.estimated_cost_usd), 0.0)
+             FROM usage_events u
+             JOIN projects p ON p.project_id = u.project_id
+             WHERE p.organization_id = ? AND u.timestamp >= date('now')"
+        }
+        "environment" => {
+            "SELECT COALESCE(SUM(u.estimated_cost_usd), 0.0)
+             FROM usage_events u
+             JOIN projects p ON p.project_id = u.project_id
+             WHERE p.environment = ? AND u.timestamp >= date('now')"
+        }
         _ => return Ok(0),
     };
-    let usd = sqlx::query_as::<_, (f64,)>(&format!(
-        "SELECT COALESCE(SUM(u.estimated_cost_usd), 0.0)
-         FROM usage_events u
-         JOIN projects p ON p.project_id = u.project_id
-         WHERE p.{column} = ? AND u.timestamp >= date('now')"
-    ))
-    .bind(scope_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|error| ApiError::InternalError(error.to_string()))?
-    .map(|row| row.0)
-    .unwrap_or(0.0);
+    let usd = sqlx::query_as::<_, (f64,)>(sql)
+        .bind(scope_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|error| ApiError::InternalError(error.to_string()))?
+        .map(|row| row.0)
+        .unwrap_or(0.0);
     finite_micros(usd)
 }
 
@@ -316,7 +322,7 @@ async fn key_cost_limit(state: &AppState, api_key_prefix: &str) -> Result<Option
     .map(|row| row.and_then(|row| row.0))
 }
 
-async fn spend_micros_unbound(state: &AppState, sql: &str) -> Result<i64, ApiError> {
+async fn spend_micros_unbound(state: &AppState, sql: &'static str) -> Result<i64, ApiError> {
     let usd = sqlx::query_as::<_, (f64,)>(sql)
         .fetch_optional(&state.db)
         .await
@@ -326,7 +332,11 @@ async fn spend_micros_unbound(state: &AppState, sql: &str) -> Result<i64, ApiErr
     finite_micros(usd)
 }
 
-async fn spend_micros_one(state: &AppState, sql: &str, bind: &str) -> Result<i64, ApiError> {
+async fn spend_micros_one(
+    state: &AppState,
+    sql: &'static str,
+    bind: &str,
+) -> Result<i64, ApiError> {
     let usd = sqlx::query_as::<_, (f64,)>(sql)
         .bind(bind)
         .fetch_optional(&state.db)

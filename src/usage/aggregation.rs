@@ -10,14 +10,12 @@ pub async fn get_usage_series(state: &AppState, period: &str) -> serde_json::Val
     };
 
     let result = sqlx::query_as::<_, (String, i64, i64, f64, bool, Option<String>)>(
-        &format!(
-            "SELECT provider_id, SUM(input_tokens), SUM(output_tokens), SUM(estimated_cost_usd), free_tier, group_concat(DISTINCT cost_confidence)
-             FROM usage_events
-             WHERE timestamp > datetime('now', '{}')
-             GROUP BY provider_id, free_tier",
-            interval
-        )
+        "SELECT provider_id, SUM(input_tokens), SUM(output_tokens), SUM(estimated_cost_usd), free_tier, group_concat(DISTINCT cost_confidence)
+         FROM usage_events
+         WHERE timestamp > datetime('now', ?)
+         GROUP BY provider_id, free_tier",
     )
+    .bind(interval)
     .fetch_all(&state.db)
     .await;
 
@@ -51,16 +49,17 @@ pub async fn get_hourly_traffic(state: &AppState, period: &str) -> serde_json::V
         _ => ("-24 hours", "%Y-%m-%d %H:00:00"),
     };
 
-    let result = sqlx::query_as::<_, (String, i64, bool)>(&format!(
-        "SELECT strftime('{}', timestamp) as time_bucket,
+    let result = sqlx::query_as::<_, (String, i64, bool)>(
+        "SELECT strftime(?, timestamp) as time_bucket,
                     SUM(input_tokens + output_tokens) as total_tokens,
                     free_tier
              FROM usage_events
-             WHERE timestamp > datetime('now', '{}')
+             WHERE timestamp > datetime('now', ?)
              GROUP BY time_bucket, free_tier
              ORDER BY time_bucket ASC",
-        format, interval
-    ))
+    )
+    .bind(format)
+    .bind(interval)
     .fetch_all(&state.db)
     .await;
 
@@ -128,14 +127,14 @@ pub async fn get_provider_distribution(state: &AppState, period: &str) -> serde_
         _ => "-24 hours",
     };
 
-    let result = sqlx::query_as::<_, (String, i64)>(&format!(
+    let result = sqlx::query_as::<_, (String, i64)>(
         "SELECT provider_id, SUM(input_tokens + output_tokens) as total_tokens
              FROM usage_events
-             WHERE timestamp > datetime('now', '{}')
+             WHERE timestamp > datetime('now', ?)
              GROUP BY provider_id
              ORDER BY total_tokens DESC",
-        interval
-    ))
+    )
+    .bind(interval)
     .fetch_all(&state.db)
     .await;
 
@@ -161,12 +160,12 @@ pub async fn get_period_summary(state: &AppState, period: &str) -> serde_json::V
         _ => "-24 hours",
     };
 
-    let metrics = sqlx::query_as::<_, (i64, i64)>(&format!(
+    let metrics = sqlx::query_as::<_, (i64, i64)>(
         "SELECT COUNT(*), COALESCE(CAST(AVG(latency_ms) AS INTEGER), 0)
              FROM request_log
-             WHERE received_at > datetime('now', '{}')",
-        interval
-    ))
+             WHERE received_at > datetime('now', ?)",
+    )
+    .bind(interval)
     .fetch_one(&state.db)
     .await
     .unwrap_or((0, 0));

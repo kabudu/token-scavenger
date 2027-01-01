@@ -9,9 +9,9 @@ use crate::api::openai::chat::NormalizedChatRequest;
 use crate::app::state::AppState;
 use crate::config::schema::{AffinityMode, AgentRoutingMode, AgentTier, ClassifierScope};
 use crate::discovery::model_intelligence::{
-    ModelRequestRequirements, filter_by_model_intelligence,
+    ModelRequestRequirements, filter_by_model_intelligence_with_rows, load_candidate_models,
 };
-use crate::projects::PrivacyProfile;
+use crate::projects::{PrivacyProfile, ProjectPolicy};
 use crate::providers::traits::EndpointKind;
 use crate::router::affinity::{AffinityHintAlias, AffinityLease, PinOutcome, effective_affinity};
 use crate::router::classifier::{self, ClassificationOutcome};
@@ -19,9 +19,9 @@ use crate::router::context::{RoutingContext, TierHint};
 use crate::router::continuation::{self, ContinuationSupport};
 use crate::router::policy::RoutePolicy;
 use crate::router::selection::{
-    RouteAttempt, TokenEstimate, apply_policy_engine, assign_attempt_priorities,
-    build_attempt_plan_for_target, filter_by_health, filter_by_model_enabled_for_endpoint,
-    filter_by_paid_policy, prioritize_for_tool_use,
+    RouteAttempt, TokenEstimate, apply_policy_engine_with_rows, assign_attempt_priorities,
+    build_attempt_plan_for_target, filter_by_health, filter_by_model_enabled_with_rows,
+    filter_by_paid_policy, prioritize_for_tool_use_with_rows,
 };
 use crate::router::task_policy::{self, Phase, TierDecision, TierSource};
 use std::time::Duration;
@@ -63,6 +63,7 @@ pub struct PreparedChatPlan {
     pub decision: Option<AgentDecision>,
     pub lease: Option<AffinityLease>,
     pub token_estimate: TokenEstimate,
+    pub prompt_size_hint: usize,
 }
 
 pub async fn prepare_chat_plan(
@@ -71,7 +72,8 @@ pub async fn prepare_chat_plan(
     context: &RoutingContext,
     mode: PlanMode,
 ) -> Result<PreparedChatPlan, ApiError> {
-    let token_estimate = chat_token_estimate(request);
+    let prompt_size_hint = request.prompt_size_hint();
+    let token_estimate = chat_token_estimate_with_hint(request, prompt_size_hint);
     let config = state.config();
     let profile_name = request.model.clone();
     let profile = config
@@ -89,6 +91,8 @@ pub async fn prepare_chat_plan(
             &request.model,
             &request.model,
             None,
+            prompt_size_hint,
+            token_estimate,
         )
         .await?;
         return Ok(PreparedChatPlan {
@@ -97,6 +101,7 @@ pub async fn prepare_chat_plan(
             decision: None,
             lease: None,
             token_estimate,
+            prompt_size_hint,
         });
     };
 
@@ -109,10 +114,13 @@ pub async fn prepare_chat_plan(
         )
         .await;
     }
-    let revision = task_policy::policy_revision(
-        &serde_json::to_string(&config.routing.agent).unwrap_or_default(),
-    );
-    authorize_profile_alias(state, context, &profile_name).await?;
+    let revision = (*state.agent_policy_revision.load_full()).clone();
+    let project_policy = if context.project.enforce_policy {
+        crate::projects::load_project_policy(&state.db, &context.project.project_id).await?
+    } else {
+        None
+    };
+    authorize_profile_alias(context, project_policy.as_ref(), &profile_name)?;
     let report = task_policy::detect_phase(request, context.hints.phase);
     if report.phase == Phase::Ambiguous
         && context.hints.affinity == Some(crate::router::context::AffinityHint::Required)
@@ -260,7 +268,7 @@ pub async fn prepare_chat_plan(
             config.routing.agent.mode,
             AgentRoutingMode::Adaptive | AgentRoutingMode::Shadow
         )
-        && classifier_allowed(state, context).await
+        && classifier_allowed(state, context, project_policy.as_ref())
     {
         classification = classifier::classify(
             state,
@@ -294,7 +302,7 @@ pub async fn prepare_chat_plan(
     }
 
     let group = profile.group_for(decision_tier.tier).to_string();
-    authorize_alias(state, context, &profile_name, &group).await?;
+    authorize_alias(context, project_policy.as_ref(), &profile_name, &group)?;
     let (mut attempts, resolved_models) = standard_attempts(
         state,
         request,
@@ -302,6 +310,8 @@ pub async fn prepare_chat_plan(
         &group,
         &profile_name,
         Some(config.routing.agent.max_candidates),
+        prompt_size_hint,
+        token_estimate,
     )
     .await?;
     attempts = order_attempts(state, attempts, &config);
@@ -381,9 +391,11 @@ pub async fn prepare_chat_plan(
         }),
         lease,
         token_estimate,
+        prompt_size_hint,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn standard_attempts(
     state: &AppState,
     request: &NormalizedChatRequest,
@@ -391,6 +403,8 @@ async fn standard_attempts(
     target_model: &str,
     policy_model: &str,
     candidate_limit: Option<usize>,
+    prompt_size_hint: usize,
+    token_estimate: TokenEstimate,
 ) -> Result<(Vec<RouteAttempt>, Vec<String>), ApiError> {
     let config = state.config();
     let policy = RoutePolicy::from_config(&config);
@@ -418,34 +432,39 @@ async fn standard_attempts(
             .await,
         );
     }
-    if let Some(limit) = candidate_limit {
-        if plan.len() > limit {
-            return Err(ApiError::InvalidRequest(format!(
-                "adaptive profile expands to {} candidates which exceeds max_candidates",
-                plan.len()
-            )));
-        }
+    if let Some(limit) = candidate_limit
+        && plan.len() > limit
+    {
+        return Err(ApiError::InvalidRequest(format!(
+            "adaptive profile expands to {} candidates which exceeds max_candidates",
+            plan.len()
+        )));
     }
     assign_attempt_priorities(&mut plan);
-    let mut plan = filter_by_model_enabled_for_endpoint(
-        filter_by_paid_policy(filter_by_health(plan, state), state),
-        state,
-        EndpointKind::ChatCompletions,
-    )
-    .await;
-    plan = filter_by_model_intelligence(plan, state, ModelRequestRequirements::for_chat(request))
-        .await;
+    let plan = filter_by_paid_policy(filter_by_health(plan, state), state);
+    let candidate_pairs: Vec<(String, String)> = plan
+        .iter()
+        .map(|attempt| (attempt.provider_id.clone(), attempt.model_id.clone()))
+        .collect();
+    let candidate_rows = load_candidate_models(&state.db, &candidate_pairs).await;
+    let mut plan =
+        filter_by_model_enabled_with_rows(plan, &candidate_rows, EndpointKind::ChatCompletions);
+    plan = filter_by_model_intelligence_with_rows(
+        plan,
+        &candidate_rows,
+        ModelRequestRequirements::for_chat_with_hint(request, prompt_size_hint),
+    );
     if request.tools.is_some() {
-        plan = prioritize_for_tool_use(plan, state).await;
+        plan = prioritize_for_tool_use_with_rows(plan, &candidate_rows);
     }
-    let token_estimate = chat_token_estimate(request);
-    plan = apply_policy_engine(
+    plan = apply_policy_engine_with_rows(
         plan,
         state,
         &policy,
         policy_model,
         EndpointKind::ChatCompletions,
         token_estimate,
+        &candidate_rows,
     )
     .await;
     plan = crate::projects::filter_project_policy(
@@ -525,18 +544,16 @@ fn provider_is_free(state: &AppState, provider_id: &str) -> bool {
         .unwrap_or(true)
 }
 
-async fn authorize_alias(
-    state: &AppState,
+fn authorize_alias(
     context: &RoutingContext,
+    policy: Option<&ProjectPolicy>,
     alias: &str,
     group: &str,
 ) -> Result<(), ApiError> {
     if !context.project.enforce_policy {
         return Ok(());
     }
-    let Some(policy) =
-        crate::projects::load_project_policy(&state.db, &context.project.project_id).await?
-    else {
+    let Some(policy) = policy else {
         return Err(ApiError::Forbidden);
     };
     if !policy.enabled {
@@ -553,17 +570,15 @@ async fn authorize_alias(
     Err(ApiError::Forbidden)
 }
 
-async fn authorize_profile_alias(
-    state: &AppState,
+fn authorize_profile_alias(
     context: &RoutingContext,
+    policy: Option<&ProjectPolicy>,
     alias: &str,
 ) -> Result<(), ApiError> {
     if !context.project.enforce_policy {
         return Ok(());
     }
-    let Some(policy) =
-        crate::projects::load_project_policy(&state.db, &context.project.project_id).await?
-    else {
+    let Some(policy) = policy else {
         return Err(ApiError::Forbidden);
     };
     if !policy.enabled {
@@ -577,7 +592,11 @@ async fn authorize_profile_alias(
     Ok(())
 }
 
-async fn classifier_allowed(state: &AppState, context: &RoutingContext) -> bool {
+fn classifier_allowed(
+    state: &AppState,
+    context: &RoutingContext,
+    policy: Option<&ProjectPolicy>,
+) -> bool {
     let config = state.config();
     let classifier = &config.routing.agent.classifier;
     if !classifier
@@ -597,9 +616,7 @@ async fn classifier_allowed(state: &AppState, context: &RoutingContext) -> bool 
     if !context.project.enforce_policy {
         return !provider_paid_blocked(&config, provider.free_only);
     }
-    let Ok(Some(policy)) =
-        crate::projects::load_project_policy(&state.db, &context.project.project_id).await
-    else {
+    let Some(policy) = policy else {
         return false;
     };
     if !policy.enabled {
@@ -633,18 +650,7 @@ fn provider_paid_blocked(config: &crate::config::schema::Config, free_only: bool
 }
 
 fn provider_is_local(provider: &crate::config::schema::ProviderConfig) -> bool {
-    if matches!(
-        provider.id.as_str(),
-        "local" | "ollama" | "llama-cpp" | "lmstudio"
-    ) {
-        return true;
-    }
-    provider
-        .base_url
-        .as_deref()
-        .and_then(|url| reqwest::Url::parse(url).ok())
-        .and_then(|url| url.host_str().map(str::to_string))
-        .is_some_and(|host| matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1"))
+    crate::providers::registry::is_local_provider(&provider.id, provider.base_url.as_deref())
 }
 
 fn required_pin_error(state: &AppState, provider_id: &str) -> ApiError {
@@ -690,11 +696,15 @@ fn phase_evidence(report: &task_policy::PhaseReport) -> String {
 }
 
 pub fn chat_token_estimate(request: &NormalizedChatRequest) -> TokenEstimate {
+    chat_token_estimate_with_hint(request, request.prompt_size_hint())
+}
+
+pub fn chat_token_estimate_with_hint(
+    request: &NormalizedChatRequest,
+    prompt_size_hint: usize,
+) -> TokenEstimate {
     TokenEstimate {
-        input_tokens: request
-            .prompt_size_hint()
-            .div_ceil(4)
-            .min(u32::MAX as usize) as u32,
+        input_tokens: prompt_size_hint.div_ceil(4).min(u32::MAX as usize) as u32,
         output_tokens: request.max_tokens.unwrap_or(1024),
     }
 }

@@ -35,10 +35,10 @@ impl RateLimitTracker {
     }
 
     pub async fn is_limited(&self, provider_id: &str) -> bool {
-        if let Some(info) = self.get(provider_id).await {
-            if let Some(remaining) = info.remaining {
-                return remaining == 0;
-            }
+        if let Some(info) = self.get(provider_id).await
+            && let Some(remaining) = info.remaining
+        {
+            return remaining == 0;
         }
         false
     }

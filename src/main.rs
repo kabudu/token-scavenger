@@ -76,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Some(Command::Config { config }) => {
             let cfg_path = resolve_config_path(config.as_ref());
-            config_cmd::run_config_editor(&cfg_path)?;
+            config_cmd::run_config_editor(&cfg_path).await?;
             return Ok(());
         }
         Some(Command::Setup { output }) => {
@@ -139,35 +139,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let startup_result = match app::startup::startup(&config_path).await {
         Ok(result) => result,
         Err(error) => {
-            if let Some(io_error) = error.downcast_ref::<std::io::Error>() {
-                if io_error.kind() == ErrorKind::AddrInUse {
-                    if let Some(config) = setup_config.as_ref() {
-                        match apply_config_to_running_instance(config).await {
-                            Ok(base_url) => {
-                                println!();
-                                println!("TokenScavenger is already running at {}.", base_url);
-                                println!(
-                                    "Applied your setup changes to the running server without a restart."
-                                );
-                                println!("Open {}/ui to continue.", base_url);
-                                return Ok(());
-                            }
-                            Err(reload_error) => {
-                                eprintln!();
-                                eprintln!(
-                                    "Setup was saved to {}, but TokenScavenger could not apply it to the running server: {}",
-                                    config_path.display(),
-                                    reload_error
-                                );
-                            }
+            if let Some(io_error) = error.downcast_ref::<std::io::Error>()
+                && io_error.kind() == ErrorKind::AddrInUse
+            {
+                if let Some(config) = setup_config.as_ref() {
+                    match apply_config_to_running_instance(config).await {
+                        Ok(base_url) => {
+                            println!();
+                            println!("TokenScavenger is already running at {}.", base_url);
+                            println!(
+                                "Applied your setup changes to the running server without a restart."
+                            );
+                            println!("Open {}/ui to continue.", base_url);
+                            return Ok(());
+                        }
+                        Err(reload_error) => {
+                            eprintln!();
+                            eprintln!(
+                                "Setup was saved to {}, but TokenScavenger could not apply it to the running server: {}",
+                                config_path.display(),
+                                reload_error
+                            );
                         }
                     }
-                    eprintln!();
-                    eprintln!(
-                        "The configured address is already in use. If TokenScavenger is already running, open its admin UI and use the config page to apply changes."
-                    );
-                    return Ok(());
                 }
+                eprintln!();
+                eprintln!(
+                    "The configured address is already in use. If TokenScavenger is already running, open its admin UI and use the config page to apply changes."
+                );
+                return Ok(());
             }
             return Err(error);
         }

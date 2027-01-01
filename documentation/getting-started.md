@@ -4,7 +4,7 @@ This guide walks you through your first TokenScavenger deployment from scratch.
 
 ## Prerequisites
 
-- **Rust 1.85+** (edition 2024). Install via [rustup](https://rustup.rs/):
+- **Rust 1.94+** (edition 2024). Install via [rustup](https://rustup.rs/):
   ```bash
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
   rustup default stable
@@ -63,6 +63,7 @@ Sign up for accounts at these providers and generate an API key:
 | **Zhipu AI**      | https://open.bigmodel.cn/              | Free flash models              |
 | **Cohere**        | https://dashboard.cohere.com/          | 1,000 calls/month trial        |
 | **Cloudflare**    | https://dash.cloudflare.com/           | 10,000 neurons/day             |
+| **OpenAI**        | https://platform.openai.com/api-keys   | Paid fallback                  |
 | **DeepSeek**      | https://platform.deepseek.com/         | Paid fallback                  |
 | **xAI Grok**      | https://console.x.ai/                  | Paid fallback                  |
 
@@ -72,6 +73,7 @@ Set them as environment variables:
 export GROQ_API_KEY="gsk_..."
 export GEMINI_API_KEY="AIza..."
 export OPENROUTER_API_KEY="sk-or-..."
+export OPENAI_API_KEY="sk-..."
 export DEEPSEEK_API_KEY="sk-..."
 export XAI_API_KEY="xai-..."
 ```
@@ -102,7 +104,7 @@ allow_paid_fallback = false
 # Provider order defines the fallback chain
 provider_order = ["ollama", "local", "groq", "cerebras", "google", "openrouter", "cloudflare",
                   "nvidia", "mistral", "github-models", "siliconflow",
-                  "huggingface", "cohere", "zai", "deepseek", "xai"]
+                  "huggingface", "cohere", "zai", "deepseek", "xai", "openai"]
 
 [resilience]
 max_retries_per_provider = 2
@@ -142,6 +144,12 @@ free_only = false
 id = "xai"
 enabled = true
 api_key = "${XAI_API_KEY}"
+free_only = false
+
+[[providers]]
+id = "openai"
+enabled = true
+api_key = "${OPENAI_API_KEY}"
 free_only = false
 ```
 
@@ -324,7 +332,7 @@ TokenScavenger supports configurable model groups for simplified routing:
 [[model_groups]]
 name = "free:frontier-70b"
 target = [
-  { provider = "cerebras", model = "llama-3.3-70b" },
+  { provider = "cerebras", model = "gpt-oss-120b" },
   "gemini-2.5-flash",
 ]
 
@@ -350,7 +358,7 @@ If you want to ensure your "smart chat" always works even if a specific provider
 1. Create a model group named `smart-chat`.
 2. Add multiple target models in order of preference:
    - `groq/openai/gpt-oss-120b` (Frontier open-weight)
-   - `cerebras/llama-3.3-70b` (Alternative)
+   - `cerebras/gpt-oss-120b` (Alternative)
    - `google/gemini-2.5-flash` (Fallback)
 3. Point your code to `model="smart-chat"`.
 4. TokenScavenger will try them in the exact order you defined. If Groq is unhealthy or rate-limited, it automatically fails over to Cerebras, then Gemini.

@@ -160,17 +160,17 @@ pub fn validate_config(cfg: &Config) -> ConfigValidation {
     }
 
     // Validate routing budgets
-    if let Some(limit) = cfg.routing.budgets.max_cost_per_request_usd {
-        if limit < 0.0 {
-            v.errors
-                .push("routing.budgets.max_cost_per_request_usd must be >= 0".to_string());
-        }
+    if let Some(limit) = cfg.routing.budgets.max_cost_per_request_usd
+        && limit < 0.0
+    {
+        v.errors
+            .push("routing.budgets.max_cost_per_request_usd must be >= 0".to_string());
     }
-    if let Some(limit) = cfg.routing.budgets.max_cost_per_day_usd {
-        if limit < 0.0 {
-            v.errors
-                .push("routing.budgets.max_cost_per_day_usd must be >= 0".to_string());
-        }
+    if let Some(limit) = cfg.routing.budgets.max_cost_per_day_usd
+        && limit < 0.0
+    {
+        v.errors
+            .push("routing.budgets.max_cost_per_day_usd must be >= 0".to_string());
     }
     for (provider, limit) in &cfg.routing.budgets.max_cost_per_provider_per_day_usd {
         if *limit < 0.0 {
@@ -198,21 +198,21 @@ pub fn validate_config(cfg: &Config) -> ConfigValidation {
             v.errors
                 .push(format!("Duplicate provider id: {}", provider.id));
         }
-        if let Some(api_key) = &provider.api_key {
-            if api_key.parse::<HeaderValue>().is_err() {
-                v.errors.push(format!(
-                    "provider '{}' api_key cannot be represented as an HTTP header value",
-                    provider.id
-                ));
-            }
+        if let Some(api_key) = &provider.api_key
+            && api_key.parse::<HeaderValue>().is_err()
+        {
+            v.errors.push(format!(
+                "provider '{}' api_key cannot be represented as an HTTP header value",
+                provider.id
+            ));
         }
-        if let Some(base_url) = &provider.base_url {
-            if Url::parse(base_url).is_err() {
-                v.errors.push(format!(
-                    "provider '{}' base_url is invalid: {}",
-                    provider.id, base_url
-                ));
-            }
+        if let Some(base_url) = &provider.base_url
+            && Url::parse(base_url).is_err()
+        {
+            v.errors.push(format!(
+                "provider '{}' base_url is invalid: {}",
+                provider.id, base_url
+            ));
         }
     }
 
@@ -290,22 +290,22 @@ fn validate_agent_routing(cfg: &Config, v: &mut ConfigValidation) {
                 rule.profile
             ));
         }
-        if let Some(task) = &rule.task_type {
-            if task.is_empty() || task.len() > 64 {
-                v.errors.push(format!(
-                    "routing.agent.rules[{index}].task_type must be 1–64 characters when set"
-                ));
-            }
+        if let Some(task) = &rule.task_type
+            && (task.is_empty() || task.len() > 64)
+        {
+            v.errors.push(format!(
+                "routing.agent.rules[{index}].task_type must be 1–64 characters when set"
+            ));
         }
-        if let Some(phase) = &rule.phase {
-            if !matches!(
+        if let Some(phase) = &rule.phase
+            && !matches!(
                 phase.as_str(),
                 "auto" | "planner" | "tool_result" | "finalize" | "initial"
-            ) {
-                v.errors.push(format!(
-                    "routing.agent.rules[{index}].phase is not a known phase"
-                ));
-            }
+            )
+        {
+            v.errors.push(format!(
+                "routing.agent.rules[{index}].phase is not a known phase"
+            ));
         }
         if rule
             .min_input_bytes

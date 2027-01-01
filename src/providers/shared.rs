@@ -1,14 +1,16 @@
 use crate::api::openai::chat::{
-    NormalizedChatRequest, ProviderChatResponse, ProviderUsage, ToolCall,
+    ChatMessage, NormalizedChatRequest, ProviderChatResponse, ProviderUsage, ResponseFormat,
+    ToolCall, ToolDefinition,
 };
 use crate::api::openai::embeddings::{
     EmbeddingData, NormalizedEmbeddingsRequest, ProviderEmbeddingsResponse,
 };
 use crate::config::schema::ProviderConfig;
 use crate::discovery::curated::DiscoveredModel;
-use crate::providers::http::{ProviderHttp, bearer_auth};
+use crate::providers::http::{ProviderHttp, bearer_auth_from_key};
 use crate::providers::normalization::parse_rate_limit_headers;
 use crate::providers::traits::*;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// Ensure a URL has a trailing slash so that `Url::join` appends relative paths
@@ -23,70 +25,115 @@ pub fn with_trailing_slash(url: &Url) -> Url {
     }
 }
 
-fn serialize_chat_messages(
-    messages: &[crate::api::openai::chat::ChatMessage],
-) -> Vec<serde_json::Value> {
+#[derive(Serialize)]
+struct BorrowedChatMessage<'a> {
+    role: &'a str,
+    content: Option<&'a serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<&'a [ToolCall]>,
+}
+
+#[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
+}
+
+#[derive(Serialize)]
+struct OpenAiChatBody<'a> {
+    model: &'a str,
+    messages: Vec<BorrowedChatMessage<'a>>,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_completion_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    presence_penalty: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frequency_penalty: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<&'a ResponseFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<&'a [ToolDefinition]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<&'a serde_json::Value>,
+}
+
+fn borrow_chat_messages(messages: &[ChatMessage]) -> Vec<BorrowedChatMessage<'_>> {
     messages
         .iter()
-        .map(|message| {
-            let mut serialized = serde_json::json!({
-                "role": message.role,
-                "content": message.content,
-            });
-            if let Some(name) = message.name.as_ref() {
-                serialized["name"] = serde_json::Value::String(name.clone());
-            }
-            if let Some(tool_call_id) = message.tool_call_id.as_ref() {
-                serialized["tool_call_id"] = serde_json::Value::String(tool_call_id.clone());
-            }
-            if let Some(tool_calls) = message.tool_calls.as_ref() {
-                serialized["tool_calls"] = serde_json::to_value(tool_calls).unwrap_or_default();
-            }
-            serialized
+        .map(|message| BorrowedChatMessage {
+            role: &message.role,
+            content: message.content.as_ref(),
+            name: message.name.as_deref(),
+            tool_call_id: message.tool_call_id.as_deref(),
+            tool_calls: message.tool_calls.as_deref(),
         })
         .collect()
 }
 
-fn openai_chat_body(request: &NormalizedChatRequest, stream: bool) -> serde_json::Value {
-    let mut body = serde_json::json!({
-        "model": request.model,
-        "messages": serialize_chat_messages(&request.messages),
-        "stream": stream,
-    });
-    if stream {
-        body["stream_options"] = serde_json::json!({ "include_usage": true });
+/// Request customization flags for OpenAI-compatible chat endpoints.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OpenAiChatOptions {
+    /// Send `max_completion_tokens` instead of legacy `max_tokens`.
+    /// Required by OpenAI reasoning / GPT-5+ models and accepted across modern OpenAI chat models.
+    pub use_max_completion_tokens: bool,
+    /// Omit sampling parameters (`temperature`, `top_p`, `presence_penalty`, `frequency_penalty`)
+    /// that OpenAI reasoning / GPT-5+ models reject when non-default.
+    pub omit_sampling_params: bool,
+}
+
+fn openai_chat_body(
+    request: &NormalizedChatRequest,
+    stream: bool,
+    options: OpenAiChatOptions,
+) -> OpenAiChatBody<'_> {
+    let (max_tokens, max_completion_tokens) = match request.max_tokens {
+        Some(value) if options.use_max_completion_tokens => (None, Some(value)),
+        Some(value) => (Some(value), None),
+        None => (None, None),
+    };
+    OpenAiChatBody {
+        model: &request.model,
+        messages: borrow_chat_messages(&request.messages),
+        stream,
+        stream_options: stream.then_some(StreamOptions {
+            include_usage: true,
+        }),
+        temperature: (!options.omit_sampling_params)
+            .then_some(request.temperature)
+            .flatten(),
+        top_p: (!options.omit_sampling_params)
+            .then_some(request.top_p)
+            .flatten(),
+        max_tokens,
+        max_completion_tokens,
+        stop: request.stop.as_deref(),
+        presence_penalty: (!options.omit_sampling_params)
+            .then_some(request.presence_penalty)
+            .flatten(),
+        frequency_penalty: (!options.omit_sampling_params)
+            .then_some(request.frequency_penalty)
+            .flatten(),
+        user: request.user.as_deref(),
+        response_format: request.response_format.as_ref(),
+        tools: request.tools.as_deref(),
+        tool_choice: request.tool_choice.as_ref(),
     }
-    if let Some(value) = request.temperature {
-        body["temperature"] = serde_json::json!(value);
-    }
-    if let Some(value) = request.top_p {
-        body["top_p"] = serde_json::json!(value);
-    }
-    if let Some(value) = request.max_tokens {
-        body["max_tokens"] = serde_json::json!(value);
-    }
-    if let Some(value) = request.stop.as_ref() {
-        body["stop"] = serde_json::json!(value);
-    }
-    if let Some(value) = request.presence_penalty {
-        body["presence_penalty"] = serde_json::json!(value);
-    }
-    if let Some(value) = request.frequency_penalty {
-        body["frequency_penalty"] = serde_json::json!(value);
-    }
-    if let Some(value) = request.user.as_ref() {
-        body["user"] = serde_json::json!(value);
-    }
-    if let Some(value) = request.response_format.as_ref() {
-        body["response_format"] = serde_json::to_value(value).unwrap_or_default();
-    }
-    if let Some(value) = request.tools.as_ref() {
-        body["tools"] = serde_json::to_value(value).unwrap_or_default();
-    }
-    if let Some(value) = request.tool_choice.as_ref() {
-        body["tool_choice"] = value.clone();
-    }
-    body
 }
 
 fn should_retry_with_min_max_tokens(request: &NormalizedChatRequest, body: &str) -> bool {
@@ -141,20 +188,26 @@ pub async fn openai_chat_completions(
     request: NormalizedChatRequest,
     provider_id: &str,
 ) -> Result<ProviderChatResponse, ProviderError> {
+    openai_chat_completions_with_options(ctx, request, provider_id, OpenAiChatOptions::default())
+        .await
+}
+
+/// Helper to execute an OpenAI-compatible chat completions request with custom options.
+pub async fn openai_chat_completions_with_options(
+    ctx: &ProviderContext,
+    request: NormalizedChatRequest,
+    provider_id: &str,
+    options: OpenAiChatOptions,
+) -> Result<ProviderChatResponse, ProviderError> {
     let url = with_trailing_slash(&ctx.base_url)
         .join("chat/completions")
         .map_err(|e| ProviderError::Other(e.to_string()))?;
 
-    let config = ProviderConfig {
-        id: provider_id.into(),
-        api_key: ctx.api_key.clone(),
-        ..Default::default()
-    };
-
+    let headers = bearer_auth_from_key(ctx.api_key.as_deref());
     let start = std::time::Instant::now();
-    let body = openai_chat_body(&request, false);
+    let body = openai_chat_body(&request, false, options);
     let mut resp =
-        ProviderHttp::post_json(&ctx.client, url.clone(), bearer_auth(&config), &body).await?;
+        ProviderHttp::post_json(&ctx.client, url.clone(), headers.clone(), &body).await?;
     let latency_ms = start.elapsed().as_millis() as i64;
 
     let mut rate_limits = parse_rate_limit_headers(resp.headers());
@@ -177,9 +230,8 @@ pub async fn openai_chat_completions(
                 "Retrying OpenAI-compatible request with max_tokens=1 after upstream rejected omitted token limit"
             );
             let retry_request = with_min_max_tokens(request.clone());
-            let retry_body = openai_chat_body(&retry_request, false);
-            resp = ProviderHttp::post_json(&ctx.client, url, bearer_auth(&config), &retry_body)
-                .await?;
+            let retry_body = openai_chat_body(&retry_request, false, options);
+            resp = ProviderHttp::post_json(&ctx.client, url, headers, &retry_body).await?;
             rate_limits = parse_rate_limit_headers(resp.headers());
             status = resp.status();
             response_body = resp
@@ -260,27 +312,7 @@ pub async fn openai_chat_completions(
     let (content, _role, finish_reason, tool_calls) =
         first.unwrap_or((None, "assistant".into(), None, None));
 
-    let usage = response_body.get("usage").map(|u| ProviderUsage {
-        prompt_tokens: u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-        completion_tokens: u
-            .get("completion_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32,
-        total_tokens: u.get("total_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-        prompt_cache_hit_tokens: u
-            .get("prompt_cache_hit_tokens")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as u32),
-        prompt_cache_miss_tokens: u
-            .get("prompt_cache_miss_tokens")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as u32),
-        reasoning_tokens: u
-            .get("completion_tokens_details")
-            .and_then(|details| details.get("reasoning_tokens"))
-            .and_then(|v| v.as_u64())
-            .map(|v| v as u32),
-    });
+    let usage = response_body.get("usage").map(parse_openai_usage);
 
     Ok(ProviderChatResponse {
         provider_id: provider_id.to_string(),
@@ -304,13 +336,12 @@ pub async fn openai_discover_models(
         .join("models")
         .map_err(|e| ProviderError::Other(e.to_string()))?;
 
-    let config = ProviderConfig {
-        id: provider_id.into(),
-        api_key: ctx.api_key.clone(),
-        ..Default::default()
-    };
-
-    let resp = ProviderHttp::get(&ctx.client, url, bearer_auth(&config)).await?;
+    let resp = ProviderHttp::get(
+        &ctx.client,
+        url,
+        bearer_auth_from_key(ctx.api_key.as_deref()),
+    )
+    .await?;
 
     let status = resp.status();
     let body: serde_json::Value = resp
@@ -358,25 +389,31 @@ pub async fn openai_embeddings(
         .join("embeddings")
         .map_err(|e| ProviderError::Other(e.to_string()))?;
 
-    let config = ProviderConfig {
-        id: provider_id.into(),
-        api_key: ctx.api_key.clone(),
-        ..Default::default()
+    #[derive(Serialize)]
+    struct OpenAiEmbeddingsBody<'a> {
+        model: &'a str,
+        input: &'a [String],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        encoding_format: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        user: Option<&'a str>,
+    }
+
+    let body = OpenAiEmbeddingsBody {
+        model: &request.model,
+        input: &request.input,
+        encoding_format: request.encoding_format.as_deref(),
+        user: request.user.as_deref(),
     };
 
-    let mut body = serde_json::json!({
-        "model": request.model,
-        "input": request.input,
-    });
-    if let Some(value) = request.encoding_format.as_ref() {
-        body["encoding_format"] = serde_json::json!(value);
-    }
-    if let Some(value) = request.user.as_ref() {
-        body["user"] = serde_json::json!(value);
-    }
-
     let start = std::time::Instant::now();
-    let resp = ProviderHttp::post_json(&ctx.client, url, bearer_auth(&config), &body).await?;
+    let resp = ProviderHttp::post_json(
+        &ctx.client,
+        url,
+        bearer_auth_from_key(ctx.api_key.as_deref()),
+        &body,
+    )
+    .await?;
     let latency_ms = start.elapsed().as_millis() as i64;
     let status = resp.status();
     let rate_limits = parse_rate_limit_headers(resp.headers());
@@ -491,36 +528,88 @@ pub async fn probe_openai_embeddings(
     .map(|_| ())
 }
 
-/// Parse a single SSE data line and extract the JSON payload.
-/// Returns None for non-data lines.
-fn parse_sse_line(line: &str) -> Option<String> {
+/// Parse a single SSE data line and extract the JSON payload slice without allocating.
+/// Returns `None` for non-data lines and `Some("")` for `[DONE]`.
+fn parse_sse_line(line: &str) -> Option<&str> {
     let data = line.strip_prefix("data:")?;
     let trimmed = data.trim_start().trim_end();
     if trimmed == "[DONE]" {
-        return Some(String::new());
+        return Some("");
     }
-    Some(trimmed.to_string())
+    Some(trimmed)
 }
 
-fn classify_sse_error(data: &serde_json::Value) -> Option<ProviderError> {
-    let error = data.get("error")?;
+#[derive(Deserialize)]
+struct SseErrorBody {
+    message: Option<String>,
+    code: Option<serde_json::Value>,
+    #[serde(rename = "type")]
+    error_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SseChunk {
+    error: Option<SseErrorBody>,
+    #[serde(default)]
+    choices: Vec<SseChoice>,
+    usage: Option<SseUsage>,
+}
+
+#[derive(Deserialize)]
+struct SseChoice {
+    delta: Option<SseDelta>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SseDelta {
+    role: Option<String>,
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<SseToolCall>>,
+}
+
+#[derive(Deserialize)]
+struct SseToolCall {
+    #[serde(default)]
+    index: u32,
+    id: Option<String>,
+    function: Option<SseToolFunction>,
+}
+
+#[derive(Deserialize)]
+struct SseToolFunction {
+    name: Option<String>,
+    #[serde(default)]
+    arguments: String,
+}
+
+#[derive(Deserialize)]
+struct SseUsage {
+    #[serde(default)]
+    prompt_tokens: u32,
+    #[serde(default)]
+    completion_tokens: u32,
+    #[serde(default)]
+    total_tokens: u32,
+}
+
+fn classify_sse_error_body(error: &SseErrorBody) -> ProviderError {
     let message = error
-        .get("message")
-        .and_then(|value| value.as_str())
+        .message
+        .as_deref()
         .unwrap_or("upstream streaming error");
     let code = error
-        .get("code")
+        .code
+        .as_ref()
         .and_then(|value| {
             value
                 .as_u64()
-                .map(|value| value.to_string())
+                .map(|v| v.to_string())
                 .or_else(|| value.as_str().map(str::to_string))
         })
         .unwrap_or_default();
-    let error_type = error
-        .get("type")
-        .and_then(|value| value.as_str())
-        .unwrap_or_default();
+    let error_type = error.error_type.as_deref().unwrap_or_default();
     let classification = format!("{code} {error_type} {message}").to_ascii_lowercase();
     let status = if code == "429"
         || classification.contains("rate_limit")
@@ -530,7 +619,13 @@ fn classify_sse_error(data: &serde_json::Value) -> Option<ProviderError> {
     } else {
         500
     };
-    Some(classify_error(status, message))
+    classify_error(status, message)
+}
+
+#[cfg(test)]
+fn classify_sse_error(data: &serde_json::Value) -> Option<ProviderError> {
+    let chunk: SseChunk = serde_json::from_value(data.clone()).ok()?;
+    chunk.error.as_ref().map(classify_sse_error_body)
 }
 
 /// Stream OpenAI-compatible SSE chat completions through a channel.
@@ -542,22 +637,35 @@ pub async fn openai_stream_completions(
     provider_id: &str,
     tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
 ) -> Result<(), ProviderError> {
+    openai_stream_completions_with_options(
+        ctx,
+        request,
+        provider_id,
+        tx,
+        OpenAiChatOptions::default(),
+    )
+    .await
+}
+
+/// Stream OpenAI-compatible SSE chat completions with custom request options.
+pub async fn openai_stream_completions_with_options(
+    ctx: &ProviderContext,
+    request: NormalizedChatRequest,
+    provider_id: &str,
+    tx: tokio::sync::mpsc::Sender<crate::api::openai::stream::StreamEvent>,
+    options: OpenAiChatOptions,
+) -> Result<(), ProviderError> {
     let url = with_trailing_slash(&ctx.base_url)
         .join("chat/completions")
         .map_err(|e| ProviderError::Other(e.to_string()))?;
 
-    let config = ProviderConfig {
-        id: provider_id.into(),
-        api_key: ctx.api_key.clone(),
-        ..Default::default()
-    };
-
-    let body = openai_chat_body(&request, true);
+    let headers = bearer_auth_from_key(ctx.api_key.as_deref());
+    let body = openai_chat_body(&request, true, options);
 
     let mut resp = ctx
         .client
         .post(url.clone())
-        .headers(bearer_auth(&config))
+        .headers(headers.clone())
         .json(&body)
         .timeout(ctx.request_timeout)
         .send()
@@ -580,11 +688,11 @@ pub async fn openai_stream_completions(
                 "Retrying OpenAI-compatible stream with max_tokens=1 after upstream rejected omitted token limit"
             );
             let retry_request = with_min_max_tokens(request.clone());
-            let retry_body = openai_chat_body(&retry_request, true);
+            let retry_body = openai_chat_body(&retry_request, true, options);
             resp = ctx
                 .client
                 .post(url)
-                .headers(bearer_auth(&config))
+                .headers(headers)
                 .json(&retry_body)
                 .timeout(ctx.request_timeout)
                 .send()
@@ -604,8 +712,6 @@ pub async fn openai_stream_completions(
         } else {
             return Err(classify_error(status.as_u16(), &body_text));
         }
-    } else {
-        // keep the successful response
     }
 
     if !resp.status().is_success() {
@@ -618,143 +724,103 @@ pub async fn openai_stream_completions(
     let created = chrono::Utc::now().timestamp();
     let model = request.model.clone();
 
-    // Read SSE stream line by line
+    // Read SSE stream line by line via BytesMut (O(N) framing + UTF-8 safe across TCP chunks)
     let mut stream = resp.bytes_stream();
-    let mut buffer = String::new();
+    let mut buffer = bytes::BytesMut::with_capacity(4096);
 
     use futures::StreamExt;
     while let Some(chunk_result) = stream.next().await {
         match chunk_result {
             Ok(chunk) => {
-                let text = String::from_utf8_lossy(&chunk);
-                buffer.push_str(&text);
+                buffer.extend_from_slice(&chunk);
 
                 // Process complete lines
-                while let Some(newline_pos) = buffer.find('\n') {
-                    let line = buffer[..newline_pos].trim().to_string();
-                    buffer = buffer[newline_pos + 1..].to_string();
+                while let Some(newline_pos) = buffer.iter().position(|&b| b == b'\n') {
+                    let raw_line = buffer.split_to(newline_pos + 1);
+                    let line = match std::str::from_utf8(&raw_line) {
+                        Ok(s) => s.trim(),
+                        Err(_) => continue,
+                    };
 
                     if line.is_empty() {
                         // Empty line = end of SSE event
                         continue;
                     }
 
-                    if let Some(json_str) = parse_sse_line(&line) {
+                    if let Some(json_str) = parse_sse_line(line) {
                         if json_str.is_empty() {
                             // [DONE] sentinel
                             let _ = tx.send(crate::api::openai::stream::StreamEvent::Done).await;
                             return Ok(());
                         }
 
-                        // Parse the SSE data as streaming chunk
-                        match serde_json::from_str::<serde_json::Value>(&json_str) {
+                        // Parse the SSE data into typed structs (no untyped serde_json::Value tree)
+                        match serde_json::from_str::<SseChunk>(json_str) {
                             Ok(data) => {
-                                if let Some(error) = classify_sse_error(&data) {
-                                    return Err(error);
+                                if let Some(error) = data.error.as_ref() {
+                                    return Err(classify_sse_error_body(error));
                                 }
-                                if let Some(choices) =
-                                    data.get("choices").and_then(|c| c.as_array())
-                                {
-                                    for choice in choices {
-                                        let delta = choice.get("delta");
-                                        let content = delta
-                                            .and_then(|d| d.get("content"))
-                                            .and_then(|c| c.as_str())
-                                            .map(|s| s.to_string());
-                                        let role = delta
-                                            .and_then(|d| d.get("role"))
-                                            .and_then(|r| r.as_str())
-                                            .map(|s| s.to_string());
-                                        let finish = choice
-                                            .get("finish_reason")
-                                            .and_then(|f| f.as_str())
-                                            .map(|s| s.to_string());
+                                for choice in data.choices {
+                                    let finish = choice.finish_reason;
+                                    let (role, content, tool_calls) = match choice.delta {
+                                        Some(d) => (d.role, d.content, d.tool_calls),
+                                        None => (None, None, None),
+                                    };
 
-                                        if content.is_some() || finish.is_some() {
-                                            let _ = tx
-                                                .send(crate::api::openai::stream::StreamEvent::Chunk {
-                                                    id: id.clone(),
-                                                    created,
-                                                    model: model.clone(),
-                                                    delta: crate::api::openai::chat::StreamDelta {
-                                                        role,
-                                                        content,
-                                                    },
-                                                    finish_reason: finish,
-                                                })
-                                                .await;
-                                        }
+                                    if content.is_some() || finish.is_some() {
+                                        let _ = tx
+                                            .send(crate::api::openai::stream::StreamEvent::Chunk {
+                                                id: id.clone(),
+                                                created,
+                                                model: model.clone(),
+                                                delta: crate::api::openai::chat::StreamDelta {
+                                                    role,
+                                                    content,
+                                                },
+                                                finish_reason: finish,
+                                            })
+                                            .await;
+                                    }
 
-                                        if let Some(tool_calls) = delta
-                                            .and_then(|d| d.get("tool_calls"))
-                                            .and_then(|v| v.as_array())
-                                        {
-                                            for tool_call in tool_calls {
-                                                let index = tool_call
-                                                    .get("index")
-                                                    .and_then(|v| v.as_u64())
-                                                    .unwrap_or(0)
-                                                    as u32;
-                                                let tool_call_id = tool_call
-                                                    .get("id")
-                                                    .and_then(|v| v.as_str())
-                                                    .map(|s| s.to_string());
-                                                let function = tool_call.get("function");
-                                                let function_name = function
-                                                    .and_then(|f| f.get("name"))
-                                                    .and_then(|v| v.as_str())
-                                                    .map(|s| s.to_string());
-                                                let function_arguments = function
-                                                    .and_then(|f| f.get("arguments"))
-                                                    .and_then(|v| v.as_str())
-                                                    .unwrap_or("")
-                                                    .to_string();
-
-                                                if tool_call_id.is_some()
-                                                    || function_name.is_some()
-                                                    || !function_arguments.is_empty()
-                                                {
-                                                    let _ = tx
-                                                        .send(
-                                                            crate::api::openai::stream::StreamEvent::ToolCallChunk {
-                                                                id: id.clone(),
-                                                                created,
-                                                                model: model.clone(),
-                                                                index,
-                                                                tool_call_id,
-                                                                function_name,
-                                                                function_arguments,
-                                                            },
-                                                        )
-                                                        .await;
-                                                }
+                                    if let Some(tool_calls) = tool_calls {
+                                        for tool_call in tool_calls {
+                                            let (function_name, function_arguments) =
+                                                match tool_call.function {
+                                                    Some(f) => (f.name, f.arguments),
+                                                    None => (None, String::new()),
+                                                };
+                                            if tool_call.id.is_some()
+                                                || function_name.is_some()
+                                                || !function_arguments.is_empty()
+                                            {
+                                                let _ = tx
+                                                    .send(
+                                                        crate::api::openai::stream::StreamEvent::ToolCallChunk {
+                                                            id: id.clone(),
+                                                            created,
+                                                            model: model.clone(),
+                                                            index: tool_call.index,
+                                                            tool_call_id: tool_call.id,
+                                                            function_name,
+                                                            function_arguments,
+                                                        },
+                                                    )
+                                                    .await;
                                             }
                                         }
                                     }
                                 }
 
-                                // Check for usage metadata
-                                if let Some(usage) = data.get("usage") {
+                                // Check for usage metadata (OpenAI sends `"usage": null` on intermediate SSE chunks)
+                                if let Some(usage) = data.usage {
                                     let _ = tx
                                         .send(crate::api::openai::stream::StreamEvent::Usage {
                                             id: id.clone(),
                                             created,
                                             model: model.clone(),
-                                            prompt_tokens: usage
-                                                .get("prompt_tokens")
-                                                .and_then(|v| v.as_u64())
-                                                .unwrap_or(0)
-                                                as u32,
-                                            completion_tokens: usage
-                                                .get("completion_tokens")
-                                                .and_then(|v| v.as_u64())
-                                                .unwrap_or(0)
-                                                as u32,
-                                            total_tokens: usage
-                                                .get("total_tokens")
-                                                .and_then(|v| v.as_u64())
-                                                .unwrap_or(0)
-                                                as u32,
+                                            prompt_tokens: usage.prompt_tokens,
+                                            completion_tokens: usage.completion_tokens,
+                                            total_tokens: usage.total_tokens,
                                         })
                                         .await;
                                 }
@@ -830,79 +896,50 @@ pub fn classify_error_with_rate_limits(
     }
 }
 
-/// Build a macro to generate OpenAI-compatible stub adapters quickly.
-#[macro_export]
-macro_rules! openai_compat_adapter {
-    ($name:ident, $id:expr, $display:expr, $base_url:expr $(, $extra_feature:ident)*) => {
-        pub struct $name;
+/// Parse usage metadata from an OpenAI-compatible chat response, supporting both
+/// OpenAI's `prompt_tokens_details.cached_tokens` and DeepSeek's `prompt_cache_hit_tokens`.
+pub(crate) fn parse_openai_usage(u: &serde_json::Value) -> ProviderUsage {
+    let prompt_tokens = u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let completion_tokens = u
+        .get("completion_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    let total_tokens = u.get("total_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let prompt_cache_hit_tokens = u
+        .get("prompt_cache_hit_tokens")
+        .and_then(|v| v.as_u64())
+        .or_else(|| {
+            u.get("prompt_tokens_details")
+                .and_then(|details| details.get("cached_tokens"))
+                .and_then(|v| v.as_u64())
+        })
+        .map(|v| v as u32);
+    let prompt_cache_miss_tokens = u
+        .get("prompt_cache_miss_tokens")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32)
+        .or_else(|| prompt_cache_hit_tokens.map(|cached| prompt_tokens.saturating_sub(cached)));
+    let reasoning_tokens = u
+        .get("completion_tokens_details")
+        .and_then(|details| details.get("reasoning_tokens"))
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
 
-        #[async_trait]
-        impl ProviderAdapter for $name {
-            fn provider_id(&self) -> &'static str {
-                $id
-            }
-            fn display_name(&self) -> &'static str {
-                $display
-            }
-            fn supports_endpoint(&self, kind: &EndpointKind) -> bool {
-                matches!(
-                    kind,
-                    EndpointKind::ChatCompletions | EndpointKind::ModelList
-                )
-            }
-            fn auth_kind(&self) -> AuthKind {
-                AuthKind::Bearer
-            }
-            fn capabilities(&self) -> ProviderCapabilities {
-                ProviderCapabilities {
-                    openai_compatible: true,
-                    has_quirks: false,
-                    quirks: vec![],
-                    supports_streaming: true,
-                    supports_tools: true,
-                    supports_json_mode: true,
-                    supports_vision: false,
-                    docs_url: None,
-                }
-            }
-            fn base_url(&self, config: &ProviderConfig) -> Url {
-                $crate::providers::shared::provider_base_url($id, config, $base_url)
-            }
-            fn default_headers(&self, config: &ProviderConfig) -> HeaderMap {
-                bearer_auth(config)
-            }
-            async fn discover_models(
-                &self,
-                ctx: &ProviderContext,
-            ) -> Result<Vec<DiscoveredModel>, ProviderError> {
-                $crate::providers::shared::openai_discover_models(ctx, $id).await
-            }
-            async fn chat_completions(
-                &self,
-                ctx: &ProviderContext,
-                request: NormalizedChatRequest,
-            ) -> Result<ProviderChatResponse, ProviderError> {
-                $crate::providers::shared::openai_chat_completions(ctx, request, $id).await
-            }
-            async fn embeddings(
-                &self,
-                _ctx: &ProviderContext,
-                _request: NormalizedEmbeddingsRequest,
-            ) -> Result<ProviderEmbeddingsResponse, ProviderError> {
-                Err(ProviderError::UnsupportedFeature(format!(
-                    "{} does not support embeddings",
-                    $id
-                )))
-            }
-        }
-    };
+    ProviderUsage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        prompt_cache_hit_tokens,
+        prompt_cache_miss_tokens,
+        reasoning_tokens,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_sse_error, openai_chat_body, parse_sse_line, serialize_chat_messages,
-        should_retry_with_min_max_tokens, with_min_max_tokens,
+        OpenAiChatOptions, borrow_chat_messages, classify_sse_error, openai_chat_body,
+        parse_openai_usage, parse_sse_line, should_retry_with_min_max_tokens, with_min_max_tokens,
     };
     use crate::api::openai::chat::{ChatMessage, ToolCall, ToolCallFunction};
 
@@ -934,7 +971,7 @@ mod tests {
             },
         ];
 
-        let serialized = serialize_chat_messages(&messages);
+        let serialized = serde_json::to_value(borrow_chat_messages(&messages)).unwrap();
 
         assert_eq!(serialized[0]["tool_calls"][0]["id"], "call_1");
         assert_eq!(serialized[0]["tool_calls"][0]["function"]["name"], "pwd");
@@ -945,13 +982,13 @@ mod tests {
     fn parse_sse_line_accepts_compact_and_spaced_data_prefixes() {
         assert_eq!(
             parse_sse_line("data:{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}"),
-            Some("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}".into())
+            Some("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}")
         );
         assert_eq!(
             parse_sse_line("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}"),
-            Some("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}".into())
+            Some("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}")
         );
-        assert_eq!(parse_sse_line("data: [DONE]"), Some(String::new()));
+        assert_eq!(parse_sse_line("data: [DONE]"), Some(""));
         assert_eq!(parse_sse_line("event: message"), None);
     }
 
@@ -996,10 +1033,76 @@ mod tests {
             tool_choice: None,
         };
 
-        let body = openai_chat_body(&request, true);
+        let body = serde_json::to_value(openai_chat_body(
+            &request,
+            true,
+            OpenAiChatOptions::default(),
+        ))
+        .unwrap();
         assert!(body.get("max_tokens").is_none());
+        assert!(body.get("max_completion_tokens").is_none());
         assert_eq!(body["stream"], true);
         assert_eq!(body["stream_options"]["include_usage"], true);
+    }
+
+    #[test]
+    fn openai_chat_body_uses_max_completion_tokens_when_requested() {
+        let request = crate::api::openai::chat::NormalizedChatRequest {
+            model: "gpt-5-mini".into(),
+            messages: vec![crate::api::openai::chat::ChatMessage {
+                role: "user".into(),
+                content: Some(serde_json::json!("hi")),
+                name: None,
+                tool_calls: None,
+                tool_call_id: None,
+            }],
+            temperature: Some(0.7),
+            top_p: Some(0.9),
+            max_tokens: Some(256),
+            stream: false,
+            stop: None,
+            presence_penalty: None,
+            frequency_penalty: None,
+            user: None,
+            response_format: None,
+            tools: None,
+            tool_choice: None,
+        };
+
+        let body = serde_json::to_value(openai_chat_body(
+            &request,
+            false,
+            OpenAiChatOptions {
+                use_max_completion_tokens: true,
+                omit_sampling_params: true,
+            },
+        ))
+        .unwrap();
+        assert!(body.get("max_tokens").is_none());
+        assert_eq!(body["max_completion_tokens"], 256);
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("top_p").is_none());
+    }
+
+    #[test]
+    fn parse_openai_usage_extracts_cached_and_reasoning_tokens() {
+        let usage = parse_openai_usage(&serde_json::json!({
+            "prompt_tokens": 1000,
+            "completion_tokens": 250,
+            "total_tokens": 1250,
+            "prompt_tokens_details": {
+                "cached_tokens": 600
+            },
+            "completion_tokens_details": {
+                "reasoning_tokens": 120
+            }
+        }));
+        assert_eq!(usage.prompt_tokens, 1000);
+        assert_eq!(usage.completion_tokens, 250);
+        assert_eq!(usage.total_tokens, 1250);
+        assert_eq!(usage.prompt_cache_hit_tokens, Some(600));
+        assert_eq!(usage.prompt_cache_miss_tokens, Some(400));
+        assert_eq!(usage.reasoning_tokens, Some(120));
     }
 
     #[test]
@@ -1031,7 +1134,12 @@ mod tests {
             r#"{"error":{"message":"max_tokens must be at least 1, got 0"}}"#
         ));
         let retry_request = with_min_max_tokens(request);
-        let body = openai_chat_body(&retry_request, true);
+        let body = serde_json::to_value(openai_chat_body(
+            &retry_request,
+            true,
+            OpenAiChatOptions::default(),
+        ))
+        .unwrap();
         assert_eq!(body["max_tokens"], 1);
     }
 

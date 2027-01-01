@@ -1,4 +1,4 @@
-use crate::cli::setup::{default_free_only_for_provider, provider_id_from_label};
+use crate::cli::setup::{cli_provider_choices, cli_provider_label, default_free_only_for_provider};
 use crate::config::loader::load_config;
 use crate::config::schema::{Config, ProviderConfig};
 use dialoguer::{Confirm, Input, Password, Select};
@@ -6,7 +6,7 @@ use std::path::Path;
 use tracing::info;
 
 /// Run the interactive config editor. Loads existing config, presents sections for editing.
-pub fn run_config_editor(config_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run_config_editor(config_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let config = match load_config(config_path) {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -64,7 +64,7 @@ pub fn run_config_editor(config_path: &Path) -> Result<(), Box<dyn std::error::E
                 // Save to file, then hot-reload the running server
                 write_config(config_path, &config)?;
                 println!("✓ Configuration saved to file.");
-                try_hot_reload(&config)?;
+                try_hot_reload(&config).await?;
                 return Ok(());
             }
             6 => {
@@ -278,39 +278,30 @@ fn add_provider(config: &mut Config) -> Result<(), Box<dyn std::error::Error>> {
     println!();
     println!("  New Provider");
 
-    let available_providers = vec![
-        "groq",
-        "google (Gemini)",
-        "openrouter",
-        "cerebras",
-        "mistral",
-        "nvidia (NIM)",
-        "cloudflare (Workers AI)",
-        "huggingface (Inference API)",
-        "cohere",
-        "github (Models)",
-        "zhipu (ZAI)",
-        "siliconflow",
-        "deepseek",
-        "xai (Grok)",
-        "Custom (enter any ID)",
-    ];
+    let available_providers = cli_provider_choices();
+    let mut labels: Vec<String> = available_providers.iter().map(cli_provider_label).collect();
+    labels.push("Custom (enter any ID)".to_string());
 
     let choice = Select::new()
         .with_prompt("  Provider")
-        .items(&available_providers)
+        .items(&labels)
         .default(0)
         .interact()?;
 
-    let id: String = if choice == available_providers.len() - 1 {
+    let (id, is_local): (String, bool) = if choice == available_providers.len() {
         // "Custom" entry
-        Input::new().with_prompt("  Provider ID").interact_text()?
+        (
+            Input::new().with_prompt("  Provider ID").interact_text()?,
+            false,
+        )
     } else {
-        provider_id_from_label(available_providers[choice]).to_string()
+        let entry = available_providers[choice];
+        (entry.id.to_string(), entry.is_local)
     };
 
     let api_key: String = Password::new()
         .with_prompt("  API key")
+        .allow_empty_password(is_local)
         .with_confirmation("  Confirm API key", "Keys do not match")
         .interact()?;
 
@@ -338,7 +329,11 @@ fn add_provider(config: &mut Config) -> Result<(), Box<dyn std::error::Error>> {
         id,
         enabled: true,
         base_url,
-        api_key: Some(api_key),
+        api_key: if api_key.is_empty() {
+            None
+        } else {
+            Some(api_key)
+        },
         free_only,
         discover_models: true,
         embedding_support: Default::default(),
@@ -417,7 +412,7 @@ fn edit_one_provider(provider: &mut ProviderConfig) -> Result<bool, Box<dyn std:
 }
 
 /// After saving config to file, attempt to apply it to a running TokenScavenger instance.
-fn try_hot_reload(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
+async fn try_hot_reload(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
     // Build the base URL from the bind address
     let bind = &config.server.bind;
     let base_url = if bind.contains("://") {
@@ -432,12 +427,12 @@ fn try_hot_reload(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
     println!();
     println!("── Hot-Reload ──");
 
-    let client = reqwest::blocking::Client::builder()
+    let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()?;
 
     // Ping the server
-    match client.get(&health_url).send() {
+    match client.get(&health_url).send().await {
         Ok(resp) if resp.status().is_success() => {
             println!("  ✓ Running server detected at {}", base_url);
         }
@@ -480,13 +475,13 @@ fn try_hot_reload(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    match req.send() {
+    match req.send().await {
         Ok(resp) if resp.status().is_success() => {
             println!("  ✓ Hot-reload successful — running server updated without restart.");
         }
         Ok(resp) => {
             let status = resp.status();
-            let text = resp.text().unwrap_or_default();
+            let text = resp.text().await.unwrap_or_default();
             println!("  ✗ Hot-reload failed (HTTP {}): {}", status, text);
         }
         Err(e) => {

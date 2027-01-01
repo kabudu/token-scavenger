@@ -59,12 +59,12 @@ fn google_generate_content_body(request: &NormalizedChatRequest) -> serde_json::
         "generationConfig": generation_config
     });
 
-    if let Some(system_msg) = request.messages.iter().find(|m| m.role == "system") {
-        if let Some(text) = system_msg.content.as_ref().and_then(|c| c.as_str()) {
-            body["systemInstruction"] = serde_json::json!({
-                "parts": [{"text": text}]
-            });
-        }
+    if let Some(system_msg) = request.messages.iter().find(|m| m.role == "system")
+        && let Some(text) = system_msg.content.as_ref().and_then(|c| c.as_str())
+    {
+        body["systemInstruction"] = serde_json::json!({
+            "parts": [{"text": text}]
+        });
     }
 
     if let Some(tools) = google_tools(&request.tools) {
@@ -619,51 +619,77 @@ impl ProviderAdapter for GoogleAdapter {
         let created = chrono::Utc::now().timestamp();
         let model = request.model.clone();
 
-        // Read SSE stream
+        // Read SSE stream using byte-level line framing (avoids O(N^2) string copies
+        // and preserves multi-byte UTF-8 characters split across network chunks).
+        #[derive(serde::Deserialize)]
+        struct GeminiStreamChunk {
+            #[serde(default)]
+            candidates: Vec<GeminiCandidate>,
+            #[serde(rename = "usageMetadata")]
+            usage_metadata: Option<GeminiUsageMetadata>,
+        }
+        #[derive(serde::Deserialize)]
+        struct GeminiCandidate {
+            content: Option<GeminiContent>,
+            #[serde(rename = "finishReason")]
+            finish_reason: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct GeminiContent {
+            #[serde(default)]
+            parts: Vec<GeminiPart>,
+        }
+        #[derive(serde::Deserialize)]
+        struct GeminiPart {
+            text: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct GeminiUsageMetadata {
+            #[serde(rename = "promptTokenCount", default)]
+            prompt_token_count: u32,
+            #[serde(rename = "candidatesTokenCount", default)]
+            candidates_token_count: u32,
+            #[serde(rename = "totalTokenCount", default)]
+            total_token_count: u32,
+        }
+
         use futures::StreamExt;
         let mut stream = resp.bytes_stream();
-        let mut buffer = String::new();
+        let mut buffer = bytes::BytesMut::with_capacity(4096);
 
         while let Some(chunk_result) = stream.next().await {
             let chunk =
                 chunk_result.map_err(|e| ProviderError::Http(format!("Stream error: {}", e)))?;
-            let text = String::from_utf8_lossy(&chunk);
-            buffer.push_str(&text);
+            buffer.extend_from_slice(&chunk);
 
-            while let Some(newline_pos) = buffer.find('\n') {
-                let line = buffer[..newline_pos].trim().to_string();
-                buffer = buffer[newline_pos + 1..].to_string();
+            while let Some(newline_pos) = buffer.iter().position(|&b| b == b'\n') {
+                let raw_line = buffer.split_to(newline_pos + 1);
+                let line = std::str::from_utf8(&raw_line)
+                    .map(str::trim)
+                    .unwrap_or_default();
 
-                if line.is_empty() || !line.starts_with("data: ") {
+                if line.is_empty() {
                     continue;
                 }
-
-                let json_str = line.strip_prefix("data: ").unwrap_or("").trim().to_string();
+                let Some(json_str) = line.strip_prefix("data:").map(str::trim) else {
+                    continue;
+                };
                 if json_str.is_empty() || json_str == "[DONE]" {
                     let _ = tx.send(crate::api::openai::stream::StreamEvent::Done).await;
                     return Ok(());
                 }
 
-                if let Ok(data) = serde_json::from_str::<serde_json::Value>(&json_str) {
-                    let text = data
-                        .get("candidates")
-                        .and_then(|c| c.as_array())
-                        .and_then(|arr| arr.first())
-                        .and_then(|c| c.get("content"))
-                        .and_then(|c| c.get("parts"))
-                        .and_then(|p| p.as_array())
-                        .and_then(|arr| arr.first())
-                        .and_then(|p| p.get("text"))
-                        .and_then(|t| t.as_str())
-                        .map(|s| s.to_string());
-
-                    let finish_reason = data
-                        .get("candidates")
-                        .and_then(|c| c.as_array())
-                        .and_then(|arr| arr.first())
-                        .and_then(|c| c.get("finishReason"))
-                        .and_then(|r| r.as_str())
-                        .map(|s| s.to_string());
+                if let Ok(data) = serde_json::from_str::<GeminiStreamChunk>(json_str) {
+                    let first = data.candidates.into_iter().next();
+                    let (text, finish_reason) = match first {
+                        Some(c) => (
+                            c.content
+                                .and_then(|ct| ct.parts.into_iter().next())
+                                .and_then(|p| p.text),
+                            c.finish_reason,
+                        ),
+                        None => (None, None),
+                    };
 
                     if text.is_some() || finish_reason.is_some() {
                         let _ = tx
@@ -687,27 +713,15 @@ impl ProviderAdapter for GoogleAdapter {
                             .await;
                     }
 
-                    if let Some(usage) = data.get("usageMetadata") {
+                    if let Some(usage) = data.usage_metadata {
                         let _ = tx
                             .send(crate::api::openai::stream::StreamEvent::Usage {
                                 id: id.clone(),
                                 created,
                                 model: model.clone(),
-                                prompt_tokens: usage
-                                    .get("promptTokenCount")
-                                    .and_then(|v| v.as_u64())
-                                    .unwrap_or(0)
-                                    as u32,
-                                completion_tokens: usage
-                                    .get("candidatesTokenCount")
-                                    .and_then(|v| v.as_u64())
-                                    .unwrap_or(0)
-                                    as u32,
-                                total_tokens: usage
-                                    .get("totalTokenCount")
-                                    .and_then(|v| v.as_u64())
-                                    .unwrap_or(0)
-                                    as u32,
+                                prompt_tokens: usage.prompt_token_count,
+                                completion_tokens: usage.candidates_token_count,
+                                total_tokens: usage.total_token_count,
                             })
                             .await;
                     }

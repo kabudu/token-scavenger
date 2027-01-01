@@ -55,20 +55,19 @@ pub struct TraceEventRecord<'a> {
 }
 
 pub async fn record_event(state: &AppState, event: TraceEventRecord<'_>) {
-    let _ = sqlx::query(
-        "INSERT INTO request_trace_events
-         (request_id, event_type, provider_id, model_id, outcome, latency_ms, details_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(event.request_id)
-    .bind(event.event_type)
-    .bind(event.provider_id)
-    .bind(event.model_id)
-    .bind(event.outcome)
-    .bind(event.latency_ms)
-    .bind(safe_details(event.details))
-    .execute(&state.db)
-    .await;
+    state
+        .pending_trace_events
+        .entry(event.request_id.to_string())
+        .or_default()
+        .push(crate::app::state::PendingTraceEvent {
+            request_id: event.request_id.to_string(),
+            event_type: event.event_type.to_string(),
+            provider_id: event.provider_id.map(ToOwned::to_owned),
+            model_id: event.model_id.map(ToOwned::to_owned),
+            outcome: event.outcome.map(ToOwned::to_owned),
+            latency_ms: event.latency_ms,
+            details_json: safe_details(event.details),
+        });
 }
 
 pub async fn record_agent_decision(
@@ -216,6 +215,7 @@ pub async fn record_skip(
 }
 
 pub async fn get_request_traces(state: &AppState, limit: i64) -> serde_json::Value {
+    state.flush_all_traces().await;
     let rows = sqlx::query_as::<
         _,
         (
@@ -276,6 +276,7 @@ pub async fn get_request_traces(state: &AppState, limit: i64) -> serde_json::Val
 }
 
 pub async fn get_request_trace(state: &AppState, request_id: &str) -> Option<serde_json::Value> {
+    state.flush_request_traces(request_id).await;
     let request = sqlx::query_as::<
         _,
         (
@@ -403,8 +404,9 @@ pub async fn get_request_trace(state: &AppState, request_id: &str) -> Option<ser
 }
 
 pub async fn get_observability_summary(state: &AppState, period: &str) -> serde_json::Value {
+    state.flush_all_traces().await;
     let interval = interval_for_period(period);
-    let requests = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64)>(&format!(
+    let requests = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64)>(
         "SELECT
                 COUNT(*),
                 COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0),
@@ -413,27 +415,27 @@ pub async fn get_observability_summary(state: &AppState, period: &str) -> serde_
                 COALESCE(CAST(AVG(latency_ms) AS INTEGER), 0),
                 COALESCE(SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), 0)
              FROM request_log
-             WHERE received_at > datetime('now', '{}')",
-        interval
-    ))
+             WHERE received_at > datetime('now', ?)",
+    )
+    .bind(interval)
     .fetch_one(&state.db)
     .await
     .unwrap_or((0, 0, 0, 0, 0, 0));
 
-    let usage = sqlx::query_as::<_, (i64, i64, f64)>(&format!(
+    let usage = sqlx::query_as::<_, (i64, i64, f64)>(
         "SELECT
                 COALESCE(SUM(input_tokens), 0),
                 COALESCE(SUM(output_tokens), 0),
                 COALESCE(SUM(estimated_cost_usd), 0.0)
              FROM usage_events
-             WHERE timestamp > datetime('now', '{}')",
-        interval
-    ))
+             WHERE timestamp > datetime('now', ?)",
+    )
+    .bind(interval)
     .fetch_one(&state.db)
     .await
     .unwrap_or((0, 0, 0.0));
 
-    let saturation = sqlx::query_as::<_, (String, i64, i64, i64)>(&format!(
+    let saturation = sqlx::query_as::<_, (String, i64, i64, i64)>(
         "SELECT
                 selected_provider_id,
                 COUNT(*),
@@ -441,12 +443,12 @@ pub async fn get_observability_summary(state: &AppState, period: &str) -> serde_
                 COALESCE(SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), 0)
              FROM request_log
              WHERE selected_provider_id IS NOT NULL
-               AND received_at > datetime('now', '{}')
+               AND received_at > datetime('now', ?)
              GROUP BY selected_provider_id
              ORDER BY COUNT(*) DESC
              LIMIT 20",
-        interval
-    ))
+    )
+    .bind(interval)
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();

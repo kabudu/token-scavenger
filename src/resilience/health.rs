@@ -47,13 +47,15 @@ impl Default for ProviderHealthState {
 
 /// Record a successful request for a provider.
 pub async fn record_success(state: &AppState, provider_id: &str) {
-    let mut entry = state
-        .health_states
-        .entry(provider_id.to_string())
-        .or_default();
-    entry.recent_successes += 1;
-    entry.last_success_at = Some(chrono::Utc::now().timestamp());
-    entry.state = HealthState::Healthy;
+    {
+        let mut entry = state
+            .health_states
+            .entry(provider_id.to_string())
+            .or_default();
+        entry.recent_successes += 1;
+        entry.last_success_at = Some(chrono::Utc::now().timestamp());
+        entry.state = HealthState::Healthy;
+    }
     let _ = sqlx::query(
         "INSERT INTO provider_health_events (provider_id, health_state, breaker_state, event_type)
          VALUES (?, 'healthy', ?, 'passive_success')",
@@ -66,31 +68,34 @@ pub async fn record_success(state: &AppState, provider_id: &str) {
 
 /// Record a failed request for a provider.
 pub async fn record_failure(state: &AppState, provider_id: &str) {
-    let mut entry = state
-        .health_states
-        .entry(provider_id.to_string())
-        .or_default();
-    entry.recent_failures += 1;
-    entry.last_error_at = Some(chrono::Utc::now().timestamp());
+    let state_name = {
+        let mut entry = state
+            .health_states
+            .entry(provider_id.to_string())
+            .or_default();
+        entry.recent_failures += 1;
+        entry.last_error_at = Some(chrono::Utc::now().timestamp());
 
-    // Update health state based on failure ratio
-    let total = entry.recent_successes + entry.recent_failures;
-    if total > 5 {
-        let failure_ratio = entry.recent_failures as f64 / total as f64;
-        entry.state = if failure_ratio > 0.5 {
-            HealthState::Unhealthy
-        } else if failure_ratio > 0.2 {
-            HealthState::Degraded
-        } else {
-            HealthState::Healthy
-        };
-    }
+        // Update health state based on failure ratio
+        let total = entry.recent_successes + entry.recent_failures;
+        if total > 5 {
+            let failure_ratio = entry.recent_failures as f64 / total as f64;
+            entry.state = if failure_ratio > 0.5 {
+                HealthState::Unhealthy
+            } else if failure_ratio > 0.2 {
+                HealthState::Degraded
+            } else {
+                HealthState::Healthy
+            };
+        }
+        health_state_name(&entry.state)
+    };
     let _ = sqlx::query(
         "INSERT INTO provider_health_events (provider_id, health_state, breaker_state, event_type)
          VALUES (?, ?, ?, 'passive_failure')",
     )
     .bind(provider_id)
-    .bind(health_state_name(&entry.state))
+    .bind(state_name)
     .bind(breaker_state_name(state, provider_id))
     .execute(&state.db)
     .await;

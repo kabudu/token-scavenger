@@ -49,7 +49,7 @@ cargo build --release
 The repository includes a `Dockerfile`. A minimal production-oriented version looks like this:
 
 ```dockerfile
-FROM rust:1.85 AS builder
+FROM rust:1.94 AS builder
 WORKDIR /app
 COPY . .
 RUN cargo build --release --target x86_64-unknown-linux-musl

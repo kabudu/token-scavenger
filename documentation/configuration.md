@@ -65,7 +65,7 @@ default_model_group_strategy = "provider-priority"
 provider_order = [                  # Fallback ordering
     "ollama", "local", "groq", "cerebras", "google", "openrouter", "cloudflare",
     "nvidia", "mistral", "github-models", "siliconflow",
-    "huggingface", "cohere", "zai", "deepseek", "xai"
+    "huggingface", "cohere", "zai", "deepseek", "xai", "openai"
 ]
 
 [routing.model_group_objectives]
@@ -117,6 +117,7 @@ max_cost_per_day_usd = 2.00
 [routing.budgets.max_cost_per_provider_per_day_usd]
 deepseek = 1.00
 xai = 0.50
+openai = 2.00
 
 [routing.budgets.max_cost_per_model_group_per_day_usd]
 "agentic" = 1.50
@@ -381,7 +382,7 @@ This is an array of provider configurations. Each entry specifies:
 | `embedding_support` | `"auto"` | For local OpenAI-compatible providers, controls whether discovered models are marked embedding-capable: `"auto"` probes `/embeddings`, `"enabled"` trusts the operator override, and `"disabled"` suppresses embeddings. Remote providers ignore this field. |
 
 Supported provider IDs:
-`groq`, `google`, `openrouter`, `cloudflare`, `cerebras`, `nvidia`, `cohere`, `mistral`, `github-models`, `huggingface`, `zai` (or `zhipu`), `siliconflow`, `deepseek`, `xai` (or `grok`), `local`, `ollama`, `llama-cpp` (or `llamacpp`), `lmstudio` (or `lm-studio`), `mlx` (or `mlx-lm`)
+`groq`, `google`, `openrouter`, `cloudflare`, `cerebras`, `nvidia`, `cohere`, `mistral`, `github-models`, `huggingface`, `zai` (or `zhipu`), `siliconflow`, `openai`, `deepseek`, `xai` (or `grok`), `local`, `ollama`, `llama-cpp` (or `llamacpp`), `lmstudio` (or `lm-studio`), `mlx` (or `mlx-lm`)
 
 Local provider defaults:
 
@@ -482,8 +483,8 @@ target = ["gemini-2.5-flash-lite", { provider = "groq", model = "openai/gpt-oss-
 name = "powerful"
 target = [
   { provider = "google", model = "gemini-2.5-flash" },
-  { provider = "cerebras", model = "llama-3.3-70b" },
-  { provider = "openrouter", model = "meta-llama/llama-3.3-70b-instruct:free" },
+  { provider = "cerebras", model = "gpt-oss-120b" },
+  { provider = "openrouter", model = "z-ai/glm-5.3:free" },
 ]
 
 # TokenScavenger also seeds operator-overridable task-category groups such as
@@ -499,7 +500,7 @@ target = [
 [routing]
 free_first = true
 allow_paid_fallback = true
-provider_order = ["groq", "cerebras", "openrouter", "deepseek", "xai"]
+provider_order = ["groq", "cerebras", "openrouter", "deepseek", "xai", "openai"]
 
 [[providers]]
 id = "groq"
@@ -514,6 +515,11 @@ free_only = false
 [[providers]]
 id = "xai"
 api_key = "${XAI_API_KEY}"
+free_only = false
+
+[[providers]]
+id = "openai"
+api_key = "${OPENAI_API_KEY}"
 free_only = false
 ```
 

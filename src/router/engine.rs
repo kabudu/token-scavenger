@@ -161,7 +161,6 @@ async fn route_chat_inference(
     let resolved_models = prepared.resolved_models;
     let token_estimate = prepared.token_estimate;
     let adaptive = agent_decision.is_some();
-    let resolved_model_label = resolved_models.join(", ");
     if let Some(decision) = &agent_decision {
         crate::metrics::prometheus::record_agent_decision(
             &decision.source,
@@ -203,37 +202,6 @@ async fn route_chat_inference(
         )));
     }
 
-    if plan.is_empty() {
-        crate::observability::record_route_plan(
-            &state,
-            &request_id,
-            "chat",
-            &request.model,
-            &resolved_models,
-            &plan,
-        )
-        .await;
-        record_route_failure(
-            &state,
-            RouteFailure {
-                request_id: &request_id,
-                endpoint_kind: "chat",
-                requested_model: &request.model,
-                selected_provider_id: None,
-                selected_model_id: Some(&resolved_model_label),
-                status: "route_exhausted",
-                http_status: 503,
-                started_at,
-                streaming: false,
-            },
-        )
-        .await;
-        return Err(ApiError::RouteExhausted(format!(
-            "All providers for model(s) '{:?}' are unhealthy or blocked",
-            resolved_models
-        )));
-    }
-
     // Trace the plan
     info!(
         request_model = %request.model,
@@ -254,7 +222,7 @@ async fn route_chat_inference(
     // Execute the plan: try providers in order
     let mut last_error = None;
     let mut budget_blocked: Option<ApiError> = None;
-    let prompt_size_hint = request.prompt_size_hint();
+    let prompt_size_hint = prepared.prompt_size_hint;
     for attempt in &plan {
         if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
             break;
@@ -292,22 +260,22 @@ async fn route_chat_inference(
         }
 
         // Skip if provider is unhealthy or breaker is open
-        if let Some(breaker) = state.breaker_states.get(provider_id) {
-            if breaker.is_open() {
-                info!(provider = %provider_id, "Skipping: circuit breaker open");
-                crate::observability::record_skip(
-                    &state,
-                    &request_id,
-                    "chat",
-                    attempt,
-                    "circuit breaker open",
-                )
-                .await;
-                if lock_candidate {
-                    return Err(affinity_target_unavailable());
-                }
-                continue;
+        if let Some(breaker) = state.breaker_states.get(provider_id)
+            && breaker.is_open()
+        {
+            info!(provider = %provider_id, "Skipping: circuit breaker open");
+            crate::observability::record_skip(
+                &state,
+                &request_id,
+                "chat",
+                attempt,
+                "circuit breaker open",
+            )
+            .await;
+            if lock_candidate {
+                return Err(affinity_target_unavailable());
             }
+            continue;
         }
 
         // Get the adapter
@@ -692,10 +660,10 @@ async fn route_chat_inference(
                         )
                         .await;
                         let delay = std::time::Duration::from_millis(delay_ms);
-                        if let Some(deadline) = deadline {
-                            if tokio::time::Instant::now() + delay >= deadline {
-                                continue;
-                            }
+                        if let Some(deadline) = deadline
+                            && tokio::time::Instant::now() + delay >= deadline
+                        {
+                            continue;
                         }
                         tokio::time::sleep(delay).await;
                         let delay_hold = match begin_inference_hold(
@@ -862,31 +830,31 @@ async fn route_chat_inference(
     }
 
     // All providers exhausted
-    if last_error.is_none() {
-        if let Some(error) = budget_blocked {
-            let (http_status, code) = match &error {
-                ApiError::AgentRouting {
-                    http_status, code, ..
-                } => (*http_status, *code),
-                _ => (503, "budget_denied"),
-            };
-            record_route_failure(
-                &state,
-                RouteFailure {
-                    request_id: &request_id,
-                    endpoint_kind: "chat",
-                    requested_model: &request.model,
-                    selected_provider_id: plan.last().map(|p| p.provider_id.as_str()),
-                    selected_model_id: plan.last().map(|p| p.model_id.as_str()),
-                    status: code,
-                    http_status,
-                    started_at,
-                    streaming: false,
-                },
-            )
-            .await;
-            return Err(error);
-        }
+    if last_error.is_none()
+        && let Some(error) = budget_blocked
+    {
+        let (http_status, code) = match &error {
+            ApiError::AgentRouting {
+                http_status, code, ..
+            } => (*http_status, *code),
+            _ => (503, "budget_denied"),
+        };
+        record_route_failure(
+            &state,
+            RouteFailure {
+                request_id: &request_id,
+                endpoint_kind: "chat",
+                requested_model: &request.model,
+                selected_provider_id: plan.last().map(|p| p.provider_id.as_str()),
+                selected_model_id: plan.last().map(|p| p.model_id.as_str()),
+                status: code,
+                http_status,
+                started_at,
+                streaming: false,
+            },
+        )
+        .await;
+        return Err(error);
     }
     let msg = match last_error {
         Some(ref e) => format!("All providers failed. Last error: {}", e),
@@ -1040,18 +1008,18 @@ pub async fn route_embeddings_request(
         let attempt_started_at = std::time::Instant::now();
         let provider_id = &attempt.provider_id;
 
-        if let Some(breaker) = state.breaker_states.get(provider_id) {
-            if breaker.is_open() {
-                crate::observability::record_skip(
-                    &state,
-                    &request_id,
-                    "embeddings",
-                    attempt,
-                    "circuit breaker open",
-                )
-                .await;
-                continue;
-            }
+        if let Some(breaker) = state.breaker_states.get(provider_id)
+            && breaker.is_open()
+        {
+            crate::observability::record_skip(
+                &state,
+                &request_id,
+                "embeddings",
+                attempt,
+                "circuit breaker open",
+            )
+            .await;
+            continue;
         }
 
         let adapter = match registry.get(provider_id).await {
@@ -1164,10 +1132,10 @@ pub async fn route_embeddings_request(
                 )
                 .await;
                 last_error = Some(e);
-                if let Some(error) = last_error.as_ref() {
-                    if crate::resilience::health::should_record_provider_failure(error) {
-                        crate::resilience::health::record_failure(&state, provider_id).await;
-                    }
+                if let Some(error) = last_error.as_ref()
+                    && crate::resilience::health::should_record_provider_failure(error)
+                {
+                    crate::resilience::health::record_failure(&state, provider_id).await;
                 }
             }
         }
@@ -1342,10 +1310,8 @@ pub(crate) async fn begin_inference_hold(
 }
 
 async fn settle_if_recorded(hold: Option<crate::router::admission::PaidHold>, recorded: bool) {
-    if recorded {
-        if let Some(hold) = hold {
-            hold.settle().await;
-        }
+    if recorded && let Some(hold) = hold {
+        hold.settle().await;
     }
 }
 

@@ -72,7 +72,7 @@ Pinning does not preserve Gemini thought signatures and does not guarantee a pro
 
 | Providers | Tool continuation |
 | --- | --- |
-| OpenAI-shaped adapters (Groq, OpenRouter, Cloudflare, Cerebras, NVIDIA, Cohere, Mistral, GitHub Models, Hugging Face, Z.ai, SiliconFlow, DeepSeek, xAI, and the local OpenAI-compatible adapters) | Replayable through `messages`, `tool_calls`, and `tool_call_id`. |
+| OpenAI-shaped adapters (Groq, OpenRouter, Cloudflare, Cerebras, NVIDIA, Cohere, Mistral, GitHub Models, Hugging Face, Z.ai, SiliconFlow, OpenAI, DeepSeek, xAI, and the local OpenAI-compatible adapters) | Replayable through `messages`, `tool_calls`, and `tool_call_id`. |
 | Google Gemini | Not replayable. Required tool continuation returns `400 unsupported_continuation`. Soft affinity will not keep a tool loop on Gemini. |
 
 Ambiguous tool history (partial, duplicate, or orphan ids) is not repaired. A required affinity request with that history returns `409 ambiguous_continuation`.

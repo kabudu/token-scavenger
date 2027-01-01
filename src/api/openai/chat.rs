@@ -213,16 +213,68 @@ impl NormalizedChatRequest {
     }
 
     pub fn prompt_size_hint(&self) -> usize {
-        let messages = serde_json::to_vec(&self.messages)
-            .map(|value| value.len())
-            .unwrap_or(0);
-        let tools = self
-            .tools
-            .as_ref()
-            .and_then(|tools| serde_json::to_vec(tools).ok())
-            .map(|value| value.len())
-            .unwrap_or(0);
-        messages + tools
+        let mut total = 2usize; // []
+        for msg in &self.messages {
+            // {"role":"..."}
+            total += 16 + msg.role.len();
+            if let Some(content) = &msg.content {
+                total += 11 + estimate_json_size(content);
+            }
+            if let Some(name) = &msg.name {
+                total += 10 + name.len();
+            }
+            if let Some(tool_calls) = &msg.tool_calls {
+                total += 16;
+                for call in tool_calls {
+                    total += 48
+                        + call.id.len()
+                        + call.call_type.len()
+                        + call.function.name.len()
+                        + call.function.arguments.len();
+                }
+            }
+            if let Some(tool_call_id) = &msg.tool_call_id {
+                total += 18 + tool_call_id.len();
+            }
+        }
+        if let Some(tools) = &self.tools {
+            total += 2;
+            for tool in tools {
+                total += 36 + tool.tool_type.len() + tool.function.name.len();
+                if let Some(desc) = &tool.function.description {
+                    total += 16 + desc.len();
+                }
+                if let Some(params) = &tool.function.parameters {
+                    total += 15 + estimate_json_size(params);
+                }
+            }
+        }
+        total
+    }
+}
+
+fn estimate_json_size(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Null => 4,
+        serde_json::Value::Bool(true) => 4,
+        serde_json::Value::Bool(false) => 5,
+        serde_json::Value::Number(n) => {
+            if n.is_i64() || n.is_u64() {
+                8
+            } else {
+                12
+            }
+        }
+        serde_json::Value::String(s) => s.len() + 2,
+        serde_json::Value::Array(arr) => {
+            2 + arr.iter().map(|v| estimate_json_size(v) + 1).sum::<usize>()
+        }
+        serde_json::Value::Object(map) => {
+            2 + map
+                .iter()
+                .map(|(k, v)| k.len() + 4 + estimate_json_size(v))
+                .sum::<usize>()
+        }
     }
 }
 

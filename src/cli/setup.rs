@@ -89,41 +89,31 @@ pub fn run_setup_wizard(target_path: &Path) -> Result<Config, Box<dyn std::error
     // --- Provider setup ---
     println!();
     println!("{}", orange.apply_to("── Provider Setup ──"));
-    println!("TokenScavenger supports 14+ free and paid LLM providers.");
+    println!(
+        "TokenScavenger supports {} built-in local, free, and paid LLM providers.",
+        crate::providers::registry::SUPPORTED_PROVIDERS.len()
+    );
     println!("Select the providers you'd like to configure now.");
 
-    let available_providers = vec![
-        "groq",
-        "google (Gemini)",
-        "openrouter",
-        "cerebras",
-        "mistral",
-        "nvidia (NIM)",
-        "cloudflare (Workers AI)",
-        "huggingface (Inference API)",
-        "cohere",
-        "github (Models)",
-        "zhipu (ZAI)",
-        "siliconflow",
-        "deepseek",
-        "xai (Grok)",
-    ];
+    let available_providers = cli_provider_choices();
+    let labels: Vec<String> = available_providers.iter().map(cli_provider_label).collect();
 
     let chosen = MultiSelect::new()
         .with_prompt("Use space to select, Enter to confirm")
-        .items(&available_providers)
+        .items(&labels)
         .interact()?;
 
     let mut providers: Vec<ProviderConfig> = Vec::new();
 
     for idx in chosen {
-        let raw_id = available_providers[idx];
-        let id = provider_id_from_label(raw_id).to_string();
+        let entry = available_providers[idx];
+        let id = entry.id.to_string();
         println!();
         println!("  Configuring {}:", cyan.apply_to(&id));
 
         let api_key: String = Password::new()
             .with_prompt("  API key")
+            .allow_empty_password(entry.is_local)
             .with_confirmation("  Confirm API key", "Keys do not match")
             .interact()?;
 
@@ -151,7 +141,11 @@ pub fn run_setup_wizard(target_path: &Path) -> Result<Config, Box<dyn std::error
             id,
             enabled: true,
             base_url,
-            api_key: Some(api_key),
+            api_key: if api_key.is_empty() {
+                None
+            } else {
+                Some(api_key)
+            },
             free_only,
             discover_models: true,
             embedding_support: Default::default(),
@@ -269,39 +263,46 @@ pub fn has_existing_config() -> bool {
     crate::cli::find_existing_config().is_some()
 }
 
-pub(crate) fn provider_id_from_label(label: &str) -> &str {
-    match label {
-        "google (Gemini)" => "google",
-        "nvidia (NIM)" => "nvidia",
-        "cloudflare (Workers AI)" => "cloudflare",
-        "huggingface (Inference API)" => "huggingface",
-        "github (Models)" => "github-models",
-        "zhipu (ZAI)" => "zai",
-        "xai (Grok)" => "xai",
-        other => other,
+pub(crate) fn cli_provider_choices() -> &'static [crate::providers::registry::ProviderCatalogEntry]
+{
+    crate::providers::registry::SUPPORTED_PROVIDERS
+}
+
+pub(crate) fn cli_provider_label(
+    entry: &crate::providers::registry::ProviderCatalogEntry,
+) -> String {
+    if entry.free_only_default {
+        format!("{} ({})", entry.id, entry.display_name)
+    } else {
+        format!("{} ({}, paid fallback)", entry.id, entry.display_name)
     }
 }
 
 pub(crate) fn default_free_only_for_provider(provider_id: &str) -> bool {
-    !matches!(provider_id, "deepseek" | "xai")
+    crate::providers::registry::default_free_only_for_provider(provider_id)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{default_free_only_for_provider, provider_id_from_label};
+    use super::{cli_provider_choices, cli_provider_label, default_free_only_for_provider};
 
     #[test]
-    fn setup_labels_map_to_registry_ids() {
-        assert_eq!(provider_id_from_label("github (Models)"), "github-models");
-        assert_eq!(provider_id_from_label("zhipu (ZAI)"), "zai");
-        assert_eq!(provider_id_from_label("xai (Grok)"), "xai");
-        assert_eq!(provider_id_from_label("deepseek"), "deepseek");
-        assert_eq!(provider_id_from_label("google (Gemini)"), "google");
-        assert_eq!(provider_id_from_label("groq"), "groq");
+    fn cli_choices_stay_in_sync_with_supported_providers() {
+        let choices = cli_provider_choices();
+        assert_eq!(
+            choices.len(),
+            crate::providers::registry::SUPPORTED_PROVIDERS.len()
+        );
+        let openai = choices
+            .iter()
+            .find(|entry| entry.id == "openai")
+            .expect("openai should be in CLI choices");
+        assert!(cli_provider_label(openai).contains("paid fallback"));
     }
 
     #[test]
     fn paid_fallback_providers_default_to_paid_mode() {
+        assert!(!default_free_only_for_provider("openai"));
         assert!(!default_free_only_for_provider("deepseek"));
         assert!(!default_free_only_for_provider("xai"));
         assert!(default_free_only_for_provider("groq"));

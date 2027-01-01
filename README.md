@@ -37,7 +37,7 @@
 - **Model intelligence layer** with smart groups, task tags, modality flags,
   context-window awareness, and catalog freshness scoring
 - **Full OpenAI-compatible API** (chat completions + streaming SSE, embeddings, `/v1/models`)
-- **19 built-in providers** with automatic model discovery, including local OpenAI-compatible upstreams
+- **20 built-in providers** with automatic model discovery, including local OpenAI-compatible upstreams (`ollama`, `llama-cpp`, `lmstudio`, `mlx`) and optional paid fallbacks (`openai`, `deepseek`, `xai`)
 - **Circuit breakers, retries & health monitoring**
 - **Prometheus metrics**, request traces, incident feed, and diagnostic bundles
 - **Embedded web UI** with live dashboard, observability, logs, and config editor
@@ -61,7 +61,8 @@
 | `GET /v1/models`              | Merged public model catalog                                 |
 | `GET /healthz`, `GET /readyz` | Health and readiness probes                                 |
 | `GET /metrics`                | Prometheus metrics                                          |
-| `GET /ui`                     | Embedded operator dashboard                                 |
+| `GET /ui`                     | Embedded operator dashboard (light & dark themes)           |
+| `GET /admin/analytics/dashboard` | Consolidated dashboard traffic, distribution, and metrics |
 | `GET /admin/request-traces`   | Recent request trace summaries                              |
 | `GET /admin/incidents`        | Incident feed from health, config, and routing events       |
 | `GET /admin/projects`         | Project-scoped client keys, budgets, usage, and exports     |
@@ -123,6 +124,7 @@ Sign up for API keys from your preferred providers:
 | Mistral       | https://console.mistral.ai/                   |
 | NVIDIA NIM    | https://build.nvidia.com/                     |
 | Cloudflare    | https://developers.cloudflare.com/workers-ai/ |
+| OpenAI        | https://platform.openai.com/api-keys          |
 | DeepSeek      | https://platform.deepseek.com/                |
 | xAI Grok      | https://console.x.ai/                         |
 
@@ -171,6 +173,14 @@ enabled = true
 api_key = "${GEMINI_API_KEY}"
 free_only = true
 discover_models = true
+
+# Optional paid fallback (requires allow_paid_fallback = true above)
+# [[providers]]
+# id = "openai"
+# enabled = true
+# api_key = "${OPENAI_API_KEY}"
+# free_only = false
+# discover_models = true
 ```
 
 Environment variables are expanded automatically (`${VAR_NAME}` syntax).
@@ -219,10 +229,10 @@ src/
   db/           SQLite pool, migrations (9 tables), helpers
   discovery/    Model discovery, curated catalog, merge logic
   metrics/      Prometheus counters/histograms, structured tracing
-  providers/    19 provider adapter implementations
+  providers/    20 provider adapter implementations
   resilience/   Circuit breakers, health tracking, retry/backoff
   router/       Route planning engine, policy, model groups, fallback
-  ui/           Embedded operator web UI (9 views)
+  ui/           Embedded operator web UI (13 views, light & dark themes)
   usage/        Usage accounting, aggregation, pricing
   util/         Secret redaction, time utilities
 ```
@@ -411,7 +421,7 @@ need an older install that can update itself to the latest release.
 
 Open `http://localhost:8000/ui` for the operator dashboard. Navigation collapses on desktop and opens as a drawer on mobile.
 
-- Dashboard - provider health, token usage, spend and latency
+- Dashboard - light/dark theme, scavenging ratio ring, smooth area traffic chart, KPI sparklines, provider share donut, routing latency bars, and structured filterable live routing stream
 - Providers - enable/disable, inspect health and breaker state
 - Models - compare discovered and curated models with intelligence metadata
 - Routing - view fallback order and smart/custom model group configuration
@@ -423,10 +433,13 @@ Open `http://localhost:8000/ui` for the operator dashboard. Navigation collapses
 - Logs - filter or pause the live event stream
 - Config - view and edit current effective configuration
 - Audit - search the latest 100 configuration changes
-- Chat Tester - compare streaming and standard responses
+- Chat Tester - searchable model selector with streaming and standard response testing
 - Extraction - learn from live traffic, review templates and approve recipes
 
-![Management Console](resources/ConsoleScreenshot.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="resources/ConsoleScreenshotDark.png">
+  <img alt="Management Console" src="resources/ConsoleScreenshot.png">
+</picture>
 
 Config changes made through the web UI take effect immediately without restarting
 the application. Server bind address, routing policy, resilience settings, and

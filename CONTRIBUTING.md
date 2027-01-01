@@ -41,7 +41,7 @@ For larger product changes, use [ROADMAP.md](ROADMAP.md) as the north star and k
 
 ### Prerequisites
 
-- Rust 1.85+ (edition 2024)
+- Rust 1.94+ (edition 2024)
 - SQLite development libraries (usually `libsqlite3-dev` on Linux, included on macOS)
 
 ### Building

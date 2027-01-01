@@ -60,6 +60,7 @@ impl RoutePolicy {
             "cohere".into(),
             "deepseek".into(),
             "xai".into(),
+            "openai".into(),
         ]
     }
 }

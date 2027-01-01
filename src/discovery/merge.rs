@@ -109,8 +109,19 @@ fn model_entry(
     }
 }
 
-/// Get all models as JSON for the admin API.
+/// Get all models as JSON for the admin API (cached in `all_models_cache` for 30s
+/// and invalidated on discovery, model updates, and config changes).
 pub async fn get_all_models(state: &AppState) -> serde_json::Value {
+    if let Some(cached) = state.all_models_cache.get(&()).await {
+        return serde_json::json!({"models": &*cached});
+    }
+    let models = build_all_models_vec(state).await;
+    let shared = std::sync::Arc::new(models);
+    state.all_models_cache.insert((), shared.clone()).await;
+    serde_json::json!({"models": &*shared})
+}
+
+async fn build_all_models_vec(state: &AppState) -> Vec<serde_json::Value> {
     let mut models_map: std::collections::BTreeMap<(String, String), serde_json::Value> =
         std::collections::BTreeMap::new();
 
@@ -119,6 +130,18 @@ pub async fn get_all_models(state: &AppState) -> serde_json::Value {
             .endpoint_compatibility
             .iter()
             .any(|kind| kind == "embeddings");
+        let meta = model
+            .context_window
+            .map(|ctx| format!(r#"{{"context_window":{ctx}}}"#));
+        let intelligence = crate::discovery::model_intelligence::infer_model_intelligence(
+            &model.provider_id,
+            &model.upstream_model_id,
+            meta.as_deref(),
+            supports_embeddings,
+            None,
+            None,
+            None,
+        );
         models_map.insert(
             (model.provider_id.clone(), model.upstream_model_id.clone()),
             serde_json::json!({
@@ -129,20 +152,7 @@ pub async fn get_all_models(state: &AppState) -> serde_json::Value {
                 "free_tier": model.free_tier,
                 "priority": 100,
                 "source": "curated",
-                "intelligence": crate::discovery::model_intelligence::infer_model_intelligence(
-                    &model.provider_id,
-                    &model.upstream_model_id,
-                    Some(&crate::discovery::model_intelligence::intelligence_metadata(
-                        &model.provider_id,
-                        &model.upstream_model_id,
-                        model.context_window,
-                        supports_embeddings,
-                    ).to_string()),
-                    supports_embeddings,
-                    None,
-                    None,
-                    None,
-                ),
+                "intelligence": intelligence,
             }),
         );
     }
@@ -229,11 +239,11 @@ pub async fn get_all_models(state: &AppState) -> serde_json::Value {
                     }),
                 );
             }
-            serde_json::json!({"models": models_map.into_values().collect::<Vec<_>>()})
+            models_map.into_values().collect()
         }
         Err(error) => {
             tracing::warn!(%error, "Failed to load DB model catalog; returning curated catalog");
-            serde_json::json!({"models": models_map.into_values().collect::<Vec<_>>()})
+            models_map.into_values().collect()
         }
     }
 }

@@ -76,26 +76,33 @@ fn classify_http_error(e: reqwest::Error) -> crate::providers::traits::ProviderE
     }
 }
 
-/// Build default bearer auth headers.
-pub fn bearer_auth(config: &crate::config::schema::ProviderConfig) -> HeaderMap {
-    let mut headers = HeaderMap::new();
+/// Build default bearer auth headers from an optional API key without allocating a `ProviderConfig`.
+pub fn bearer_auth_from_key(api_key: Option<&str>) -> HeaderMap {
+    let mut headers = HeaderMap::with_capacity(2);
     headers.insert(
         reqwest::header::CONTENT_TYPE,
-        "application/json".parse().unwrap(),
+        reqwest::header::HeaderValue::from_static("application/json"),
     );
-    if let Some(ref key) = config.api_key {
-        let value = format!("Bearer {}", key);
-        headers.insert(reqwest::header::AUTHORIZATION, value.parse().unwrap());
+    if let Some(key) = api_key {
+        let value = format!("Bearer {key}");
+        if let Ok(header_value) = value.parse() {
+            headers.insert(reqwest::header::AUTHORIZATION, header_value);
+        }
     }
     headers
 }
 
+/// Build default bearer auth headers.
+pub fn bearer_auth(config: &crate::config::schema::ProviderConfig) -> HeaderMap {
+    bearer_auth_from_key(config.api_key.as_deref())
+}
+
 /// Build custom header auth (e.g., x-api-key).
 pub fn custom_auth(config: &crate::config::schema::ProviderConfig, header_name: &str) -> HeaderMap {
-    let mut headers = HeaderMap::new();
+    let mut headers = HeaderMap::with_capacity(2);
     headers.insert(
         reqwest::header::CONTENT_TYPE,
-        "application/json".parse().unwrap(),
+        reqwest::header::HeaderValue::from_static("application/json"),
     );
     if let Some(ref key) = config.api_key {
         let name: reqwest::header::HeaderName = header_name.parse().unwrap();

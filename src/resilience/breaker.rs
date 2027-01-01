@@ -76,15 +76,15 @@ impl CircuitBreaker {
             BreakerState::Closed => true,
             BreakerState::Open => {
                 // Check if cooldown has elapsed
-                if let Some(last) = *self.last_failure.read().await {
-                    if last.elapsed().as_secs() >= self.cooldown_secs {
-                        drop(state);
-                        // Transition to half-open
-                        let mut state = self.state.write().await;
-                        *state = BreakerState::HalfOpen;
-                        self.half_open_trials.store(0, Ordering::SeqCst);
-                        return true;
-                    }
+                if let Some(last) = *self.last_failure.read().await
+                    && last.elapsed().as_secs() >= self.cooldown_secs
+                {
+                    drop(state);
+                    // Transition to half-open
+                    let mut state = self.state.write().await;
+                    *state = BreakerState::HalfOpen;
+                    self.half_open_trials.store(0, Ordering::SeqCst);
+                    return true;
                 }
                 false
             }
